@@ -3802,6 +3802,8 @@ export async function startApi(checkUrl) {
     env: { ...process.env, BOTTREAS_CHECK_URL: checkUrl },
     stdio: ["ignore", "pipe", "inherit"],
   })
+  // 程序不存在时在这里报出 ENOENT；不等的话会成为未捕获异常，Node 24 可能直接崩溃。
+  await once(child, "spawn")
   const [line] = await once(createInterface(child.stdout), "line")
   const { port, token } = JSON.parse(line)
   const call = async (method, route, body) => {

@@ -1,0 +1,31 @@
+//! 开发和端到端测试用：启动 API，第一行输出端口和令牌。
+//! 密码只存在内存里，浏览器以无界面方式运行，不要用来管理真实账号。
+//!
+//! 用法：cargo run -p bottreas-api --example serve -- <数据目录>
+//! 环境变量：BOTTREAS_KERNEL（必需）、BOTTREAS_CHECK_URL（可选）
+
+use std::path::Path;
+use std::sync::Arc;
+
+use bottreas_core::manager::{Config, Manager};
+use bottreas_core::process::Kernel;
+use bottreas_core::secrets::MemoryStore;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let data_dir = std::env::args().nth(1).ok_or("缺少数据目录")?;
+    let path = std::env::var("BOTTREAS_KERNEL").map_err(|_| "请设置 BOTTREAS_KERNEL")?;
+    let extra = vec!["--headless=new".into(), "--use-mock-keychain".into()];
+    let kernel = Kernel::detect(Path::new(&path), extra)?;
+    let secrets = Arc::new(MemoryStore::default());
+    let config = Config { data_dir: data_dir.into(), kernel, secrets: secrets.clone() };
+    let manager = Manager::open(config)?;
+    if let Ok(url) = std::env::var("BOTTREAS_CHECK_URL") {
+        manager.store.set_setting("check_url", &url)?;
+    }
+    let server = bottreas_api::serve(manager.clone(), secrets, 0).await?;
+    println!("{}", serde_json::json!({"port": server.port(), "token": server.token()}));
+    tokio::signal::ctrl_c().await?;
+    manager.stop_all().await;
+    Ok(())
+}
