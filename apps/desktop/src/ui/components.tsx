@@ -147,11 +147,14 @@ export function Dialog({
   title,
   onClose,
   wide,
+  split,
   children,
 }: {
   title: string;
   onClose: () => void;
   wide?: boolean;
+  /** 左右两栏。窗口窄时上下排列。 */
+  split?: boolean;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -167,7 +170,7 @@ export function Dialog({
   return (
     <dialog
       ref={ref}
-      className={wide ? "dialog dialog--wide" : "dialog"}
+      className={split ? "dialog dialog--split" : wide ? "dialog dialog--wide" : "dialog"}
       aria-labelledby={titleId}
       onCancel={(event) => {
         // 文件选择框等子元素的 cancel 会冒泡上来，只处理弹窗自己的。
@@ -193,6 +196,7 @@ export function DialogForm({
   disabled,
   danger,
   extra,
+  aside,
   children,
 }: {
   submitLabel: string;
@@ -203,6 +207,8 @@ export function DialogForm({
   danger?: boolean;
   /** 底部左侧的附加操作。 */
   extra?: ReactNode;
+  /** 表单旁边的只读内容，配合 Dialog 的 split。 */
+  aside?: ReactNode;
   children: ReactNode;
 }) {
   const [busy, setBusy] = useState(false);
@@ -223,7 +229,14 @@ export function DialogForm({
   }
   return (
     <form className="dialog__form" noValidate onSubmit={submit}>
-      <div className="dialog__body">{children}</div>
+      {aside ? (
+        <div className="dialog__columns">
+          <div className="dialog__body">{children}</div>
+          {aside}
+        </div>
+      ) : (
+        <div className="dialog__body">{children}</div>
+      )}
       {error ? <Notice>{error}</Notice> : null}
       <footer className="dialog__foot">
         {extra ? <div className="dialog__extra">{extra}</div> : null}

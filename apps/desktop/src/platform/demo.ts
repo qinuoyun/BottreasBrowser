@@ -1,4 +1,5 @@
 import type { MemoryData } from "./memory";
+import { sampleOverview } from "./sample";
 
 /** 演示数据。域名和地址都取自文档专用范围，不指向真实服务。 */
 export function demoData(now = Date.now()): MemoryData {
@@ -77,5 +78,10 @@ export function demoData(now = Date.now()): MemoryData {
       env(13, "活动页测试", "#4F7CFF", null, null, [], { deleted: 27 }),
     ],
     states: { "env-1": "running", "env-2": "running", "env-3": "crashed", "env-4": "running" },
+    overviews: {
+      "env-1": sampleOverview(true, now - 2 * hour),
+      "env-2": sampleOverview(true, now - 2 * day, true),
+      "env-4": sampleOverview(false, now - 20 * hour),
+    },
   };
 }

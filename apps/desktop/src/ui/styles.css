@@ -868,6 +868,89 @@ textarea.input {
   width: min(640px, calc(100vw - 24px));
 }
 
+.dialog--split {
+  width: min(960px, calc(100vw - 24px));
+}
+
+.dialog__columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  min-height: 0;
+  border-top: 1px solid var(--line);
+}
+
+.dialog__columns .dialog__body {
+  padding-top: 16px;
+}
+
+.overview {
+  min-height: 0;
+  padding: 16px 22px 20px;
+  overflow: auto;
+  border-left: 1px solid var(--line);
+  background: var(--canvas);
+  font-size: 13px;
+}
+
+.overview:focus-visible {
+  outline-offset: -2px;
+}
+
+.overview h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.overview__note {
+  margin: 2px 0 10px;
+  color: var(--muted);
+}
+
+.overview dl > div {
+  display: grid;
+  grid-template-columns: 104px minmax(0, 1fr);
+  gap: 12px;
+  padding: 7px 0;
+  border-top: 1px solid var(--line);
+}
+
+.overview dt,
+.overview small {
+  color: var(--muted);
+}
+
+.overview dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.overview small {
+  display: block;
+  font-size: 12px;
+}
+
+@media (max-width: 820px) {
+  .dialog--split {
+    width: min(500px, calc(100vw - 24px));
+  }
+
+  .dialog__columns {
+    display: block;
+    overflow: auto;
+  }
+
+  .dialog__columns .dialog__body,
+  .overview {
+    overflow: visible;
+  }
+
+  .overview {
+    border-top: 1px solid var(--line);
+    border-left: 0;
+  }
+}
+
 .dialog::backdrop {
   background: rgba(0, 0, 0, 0.38);
 }

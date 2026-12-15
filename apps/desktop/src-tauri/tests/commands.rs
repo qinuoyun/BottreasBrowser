@@ -112,8 +112,11 @@ fn environments_groups_and_trash() {
     assert_eq!((list(false), list(true)), (0, 1));
     f.call("env_restore", json!({"id": id})).unwrap();
     assert_eq!((list(false), list(true)), (1, 0));
+    assert_eq!(f.call("env_overview", json!({"id": id})), Ok(Value::Null));
     f.call("env_trash", json!({"id": id})).unwrap();
     f.call("env_purge", json!({"id": id})).unwrap();
+    let error = f.call("env_overview", json!({"id": id})).unwrap_err();
+    assert_eq!(error["code"], "not_found");
     assert_eq!((list(false), list(true)), (0, 0));
 
     f.call("group_delete", json!({"id": group["id"]})).unwrap();

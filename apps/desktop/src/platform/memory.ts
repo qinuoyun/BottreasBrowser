@@ -8,11 +8,13 @@ import {
   type EnvView,
   type Group,
   type KernelStatus,
+  type Overview,
   type Proxy,
   type ProxyError,
   type ProxyInput,
   type RunState,
 } from "./types";
+import { sampleOverview } from "./sample";
 import { checkEnvInput, checkProxyInput, isHttpUrl } from "./validate";
 
 /**
@@ -28,6 +30,7 @@ export interface MemoryData {
   proxies: Proxy[];
   /** 一开始就处于运行或异常退出状态的环境。 */
   states?: Record<string, "running" | "crashed">;
+  overviews?: Record<string, Overview>;
 }
 
 export type EnvFault = "locked" | "timeout";
@@ -109,6 +112,7 @@ export function createMemoryBackend({
   const envs = new Map(initial.environments.map((env) => [env.id, env]));
   const groups = new Map(initial.groups.map((group) => [group.id, group]));
   const proxies = new Map(initial.proxies.map((proxy) => [proxy.id, proxy]));
+  const overviews = new Map(Object.entries(initial.overviews ?? {}));
   const passwords = new Map<string, string>();
   const slots = new Map<string, Slot>();
   const proxyFaults = new Map<string, ProxyError>();
@@ -256,6 +260,7 @@ export function createMemoryBackend({
 
     const major = Number.parseInt(kernel.version ?? VERSION, 10);
     envs.set(id, { ...envOf(id), last_started_at: Date.now(), kernel_major: major });
+    overviews.set(id, sampleOverview(env.proxy_id !== null, Date.now()));
     return live;
   }
 
@@ -325,6 +330,12 @@ export function createMemoryBackend({
       if (envOf(id).deleted_at === null) throw conflict("请先把环境移入回收站");
       envs.delete(id);
       slots.delete(id);
+      overviews.delete(id);
+    },
+
+    overview: async (id) => {
+      envOf(id);
+      return structuredClone(overviews.get(id) ?? null);
     },
 
     groups: async () => structuredClone([...groups.values()].sort((a, b) => a.sort - b.sort)),

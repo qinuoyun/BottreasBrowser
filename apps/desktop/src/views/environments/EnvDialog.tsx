@@ -5,6 +5,7 @@ import { checkEnvInput } from "../../platform/validate";
 import { useActions, useAppState, useBackend } from "../../state/context";
 import { Dialog, DialogForm, Field, focusField, Notice } from "../../ui/components";
 import { toast } from "../../ui/toast";
+import { OverviewPanel } from "./OverviewPanel";
 import { TagInput } from "./TagInput";
 
 const COLORS: [string, string][] = [
@@ -81,8 +82,8 @@ export function EnvDialog({
   }
 
   return (
-    <Dialog title={env ? "编辑环境" : "新建环境"} onClose={onClose}>
-      <DialogForm submitLabel={env ? "保存" : "新建"} onSubmit={save} onClose={onClose}>
+    <Dialog title={env ? "编辑环境" : "新建环境"} split={env !== null} onClose={onClose}>
+      <DialogForm submitLabel={env ? "保存" : "新建"} onSubmit={save} onClose={onClose} aside={env ? <OverviewPanel env={env} /> : null}>
         {env && env.state !== "stopped" && env.state !== "crashed" ? (
           <Notice tone="info">环境正在运行。名称、颜色、代理和启动页的修改在重启后生效。</Notice>
         ) : null}

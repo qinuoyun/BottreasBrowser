@@ -37,6 +37,15 @@ export interface EnvView extends EnvInput {
   restart_required: boolean;
 }
 
+/** 网站在环境里读到的值，只读。名称和写法由核心生成。 */
+export interface Overview {
+  /** 读取时间。 */
+  at: number;
+  /** 最近一次启动没有读到，这里是更早的值。 */
+  stale: boolean;
+  rows: { label: string; value: string; hint: string | null }[];
+}
+
 export interface Group {
   id: string;
   name: string;
@@ -116,6 +125,8 @@ export interface Backend {
   trashEnvironment(id: string): Promise<void>;
   restoreEnvironment(id: string): Promise<void>;
   purgeEnvironment(id: string): Promise<void>;
+  /** 每次启动时更新，从未读到过时返回 null。 */
+  overview(id: string): Promise<Overview | null>;
 
   groups(): Promise<Group[]>;
   createGroup(name: string): Promise<Group>;

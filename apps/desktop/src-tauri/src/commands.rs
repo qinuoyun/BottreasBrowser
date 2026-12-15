@@ -9,6 +9,7 @@ use bottreas_core::Error;
 use bottreas_core::check::{CheckResult, DEFAULT_CHECK_URL};
 use bottreas_core::manager::{EnvView, Manager};
 use bottreas_core::model::{EnvFilter, EnvInput, Group, Proxy, ProxyInput};
+use bottreas_core::overview::Overview;
 use serde::Serialize;
 use tauri::ipc::Invoke;
 use tauri::{AppHandle, Runtime, State, command};
@@ -47,6 +48,7 @@ pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'stat
         env_trash,
         env_restore,
         env_purge,
+        env_overview,
         group_list,
         group_create,
         group_delete,
@@ -114,6 +116,11 @@ fn env_restore(app: State<'_, Desktop>, id: &str) -> Reply {
 #[command(async)]
 fn env_purge(app: State<'_, Desktop>, id: &str) -> Reply {
     Ok(app.manager.purge(id)?)
+}
+
+#[command(async)]
+fn env_overview(app: State<'_, Desktop>, id: &str) -> Reply<Option<Overview>> {
+    Ok(app.manager.overview(id)?)
 }
 
 // ---- 分组 ----
