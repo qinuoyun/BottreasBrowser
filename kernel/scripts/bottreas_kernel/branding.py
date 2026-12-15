@@ -1,4 +1,4 @@
-"""用 kernel/branding/theme 里的图标替换 chrome/app/theme/chromium 下的同名文件。
+"""用 kernel/branding/theme 里的图标替换 chrome/app/theme 下相同路径的文件。
 
 图标是二进制文件，不适合做成补丁。
 """
@@ -6,13 +6,25 @@
 import shutil
 from pathlib import Path
 
-THEME = "chrome/app/theme/chromium"
+THEME = "chrome/app/theme"
 # 缺了这些，用户就会看到 Chromium 的图标。
 REQUIRED = {
-    "macos-arm64": ("mac/app.icns", "mac/Assets.car"),
-    "windows-x64": ("win/chromium.ico",),
+    "macos-arm64": ("chromium/mac/app.icns", "chromium/mac/Assets.car"),
+    "windows-x64": (
+        "chromium/win/chromium.ico",
+        "chromium/win/tiles/Logo.png",
+        "chromium/win/tiles/SmallLogo.png",
+    ),
 }
-COMMON = ("product_logo_16.png", "product_logo_48.png", "product_logo_128.png")
+COMMON = (
+    "chromium/product_logo.svg",
+    *(f"chromium/product_logo_{size}.png" for size in (16, 24, 48, 64, 128, 256)),
+    *(
+        f"default_{scale}_percent/chromium/product_logo_{name}.png"
+        for scale in (100, 200)
+        for name in ("16", "32", "name_22", "name_22_white")
+    ),
+)
 
 
 def missing(theme: Path, platform: str) -> list[str]:

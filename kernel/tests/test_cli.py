@@ -58,14 +58,14 @@ class CliTest(unittest.TestCase):
 
     def test_branding(self):
         theme, src = self.dir / "theme", self.dir / "src"
-        (theme / "mac").mkdir(parents=True)
-        (src / branding.THEME / "mac").mkdir(parents=True)
-        (theme / "mac/app.icns").write_bytes(b"new")
+        (theme / "chromium/mac").mkdir(parents=True)
+        (src / branding.THEME / "chromium/mac").mkdir(parents=True)
+        (theme / "chromium/mac/app.icns").write_bytes(b"new")
         (theme / ".DS_Store").write_bytes(b"")
-        (src / branding.THEME / "mac/app.icns").write_bytes(b"old")
-        self.assertIn("mac/Assets.car", branding.missing(theme, "macos-arm64"))
-        self.assertEqual(branding.overlay(theme, src), ["mac/app.icns"])
-        self.assertEqual((src / branding.THEME / "mac/app.icns").read_bytes(), b"new")
+        (src / branding.THEME / "chromium/mac/app.icns").write_bytes(b"old")
+        self.assertIn("chromium/mac/Assets.car", branding.missing(theme, "macos-arm64"))
+        self.assertEqual(branding.overlay(theme, src), ["chromium/mac/app.icns"])
+        self.assertEqual((src / branding.THEME / "chromium/mac/app.icns").read_bytes(), b"new")
         (theme / "icon.png").write_bytes(b"")
         with self.assertRaisesRegex(ValueError, "icon.png"):
             branding.overlay(theme, src)

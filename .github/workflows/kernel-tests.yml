@@ -1,0 +1,41 @@
+name: 内核脚本测试
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - "kernel/**"
+      - ".github/workflows/kernel*.yml"
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-26, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -r kernel/requirements.txt
+      - run: python -m unittest discover -s kernel/tests -t kernel
+      - name: 检查 shell 脚本
+        if: runner.os == 'Linux'
+        run: shellcheck kernel/scripts/*.sh
+      - name: 验证补丁能应用到基线源码
+        if: runner.os == 'Linux'
+        run: python kernel/scripts/kernel.py verify-patches

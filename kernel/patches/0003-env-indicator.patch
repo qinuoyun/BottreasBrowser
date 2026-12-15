@@ -6,7 +6,8 @@
   chrome/browser/ui/views/toolbar/bottreas_env_indicator.cc
   chrome/browser/ui/views/toolbar/bottreas_env_indicator.h
   chrome/browser/ui/views/toolbar/toolbar_view.cc
-验证: 能应用到 160.0.8195.20 的源码。未编译。
+验证: 能应用到 160.0.8195.20 的源码。新增的 .cc/.h 用本机 clang 对照该版本真实头文件做过
+  语法和类型检查（少数生成的头文件用占位代替）；toolbar_view.cc 和 BUILD.gn 的改动未检查。未编译。
 
 diff --git a/chrome/browser/ui/views/toolbar/BUILD.gn b/chrome/browser/ui/views/toolbar/BUILD.gn
 index babf845b412e..a1823825173e 100644

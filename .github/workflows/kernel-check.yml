@@ -1,0 +1,66 @@
+name: 检查内核新版本
+
+# 每天查看 Extended Stable 有没有新版本。有的话，先验证现有补丁能否应用到新版本，
+# 再创建或更新一个 issue。这里不会改基线，也不会启动编译。
+
+on:
+  schedule:
+    - cron: "17 1 * * *" # 北京时间 9:17
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: kernel-check
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: 查询最新的 Extended Stable
+        id: upstream
+        run: python kernel/scripts/kernel.py check-upstream
+
+      - name: 验证补丁并更新 issue
+        if: steps.upstream.outputs.outdated == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CURRENT: ${{ steps.upstream.outputs.current }}
+          LATEST: ${{ steps.upstream.outputs.latest }}
+        run: |
+          if python kernel/scripts/kernel.py verify-patches --version "$LATEST" > verify.log 2>&1; then
+            result="现有补丁都能应用。"
+          else
+            result="验证补丁失败，日志如下。可能是补丁需要更新，也可能只是下载源码出错。"
+          fi
+          cat verify.log
+          {
+            echo "Extended Stable 已更新到 **$LATEST**，当前基线是 $CURRENT。"
+            echo
+            echo "$result"
+            echo
+            echo '```'
+            tail -n 60 verify.log
+            echo '```'
+            echo
+            echo "处理步骤见 kernel/README.md 的升级基线一节。"
+          } > body.md
+          title="内核可以升级到 $LATEST"
+          gh label create kernel-update --description "Chromium 基线有新版本" --force
+          issue="$(gh issue list --label kernel-update --state open --limit 1 --json number --jq '.[].number')"
+          if [[ -n "$issue" ]]; then
+            gh issue edit "$issue" --title "$title" --body-file body.md
+          else
+            gh issue create --title "$title" --label kernel-update --body-file body.md
+          fi
