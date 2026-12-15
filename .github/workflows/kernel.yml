@@ -1,0 +1,186 @@
+name: 内核
+run-name: "内核（${{ inputs.platform }}，包序号 ${{ inputs.build }}）"
+
+# 编译并签名 Bottreas 内核。只能手动启动：一次完整编译要占用托管机几十个小时。
+# 启动前的准备见 kernel/README.md。
+#
+# 编译任务会运行几小时上游代码，所以签名放在单独的任务里，在干净的机器上只处理
+# 编译好的文件。签名密钥存在名为 kernel-signing 的 Environment 中。
+#
+# 产物是本次运行的 artifact。版本清单不在这里签名，见 kernel/docs/manifest.md。
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: 平台
+        type: choice
+        options: [全部, macos-arm64, windows-x64]
+        default: macos-arm64
+      build:
+        description: 包序号；同一个 Chromium 版本重新打包时加一
+        default: "1"
+      sign:
+        description: 正式签名；不勾选时产物只能用于测试
+        type: boolean
+        default: false
+      gn_args:
+        description: 临时追加或覆盖的 GN 参数，分号分隔
+        default: ""
+      resume_run:
+        description: 接着哪次运行的编译树编译（运行 ID）；留空表示重新取源码
+        default: ""
+      resume_part:
+        description: 那棵编译树的段号，例如 03；与 resume_run 一起填，且只能选一个平台
+        default: ""
+
+permissions:
+  contents: read
+  actions: write # 编译任务要删除中间产物
+
+concurrency:
+  group: kernel-${{ inputs.platform }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  inputs:
+    name: 检查输入
+    runs-on: ubuntu-24.04
+    permissions: {}
+    env:
+      PLATFORM: ${{ inputs.platform }}
+      BUILD: ${{ inputs.build }}
+      RESUME_RUN: ${{ inputs.resume_run }}
+      RESUME_PART: ${{ inputs.resume_part }}
+    steps:
+      - run: |
+          fail() { echo "::error::$*"; exit 1; }
+          [[ "$BUILD" =~ ^[1-9][0-9]*$ ]] || fail "包序号必须是正整数"
+          if [[ -n "$RESUME_RUN$RESUME_PART" ]]; then
+            [[ "$RESUME_RUN" =~ ^[0-9]+$ && "$RESUME_PART" =~ ^[0-9]{2}$ ]] || fail "resume_run 和 resume_part 要一起填，段号是两位数"
+            [[ "$PLATFORM" != 全部 ]] || fail "接着编译时只能选一个平台"
+          fi
+
+  macos-arm64:
+    needs: inputs
+    if: inputs.platform != 'windows-x64'
+    uses: ./.github/workflows/kernel-platform.yml
+    with:
+      platform: macos-arm64
+      runner: macos-26
+      gn_args: ${{ inputs.gn_args }}
+      require_branding: ${{ inputs.sign }}
+      resume_run: ${{ inputs.resume_run }}
+      resume_part: ${{ inputs.resume_part }}
+    secrets:
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+
+  windows-x64:
+    needs: inputs
+    if: inputs.platform != 'macos-arm64'
+    uses: ./.github/workflows/kernel-platform.yml
+    with:
+      platform: windows-x64
+      runner: windows-2025
+      gn_args: ${{ inputs.gn_args }}
+      require_branding: ${{ inputs.sign }}
+      resume_run: ${{ inputs.resume_run }}
+      resume_part: ${{ inputs.resume_part }}
+    secrets:
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+
+  test-package-macos:
+    name: 打包 macOS（测试用，未签名）
+    needs: macos-arm64
+    if: ${{ !inputs.sign }}
+    runs-on: macos-26
+    permissions: { contents: read }
+    steps: &macos-steps
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel-unsigned-macos-arm64
+          path: ${{ runner.temp }}/unsigned
+      - name: 签名并打包
+        env:
+          BUILD: ${{ inputs.build }}
+          MACOS_IDENTITY: ${{ inputs.sign && secrets.MACOS_IDENTITY || '' }}
+          MACOS_CERTIFICATE: ${{ inputs.sign && secrets.MACOS_CERTIFICATE || '' }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ inputs.sign && secrets.MACOS_CERTIFICATE_PASSWORD || '' }}
+          NOTARY_KEY: ${{ inputs.sign && secrets.NOTARY_KEY || '' }}
+          NOTARY_KEY_ID: ${{ inputs.sign && secrets.NOTARY_KEY_ID || '' }}
+          NOTARY_ISSUER: ${{ inputs.sign && secrets.NOTARY_ISSUER || '' }}
+          REQUIRE_SIGNING: ${{ inputs.sign }}
+        run: kernel/scripts/sign-macos.sh "$RUNNER_TEMP/unsigned/unsigned.tar.gz" "$RUNNER_TEMP/dist" "$BUILD"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-macos-arm64
+          path: ${{ runner.temp }}/dist/
+          compression-level: 0
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 30
+
+  sign-macos:
+    name: 签名 macOS
+    needs: macos-arm64
+    if: inputs.sign
+    runs-on: macos-26
+    environment: kernel-signing
+    permissions: { contents: read }
+    steps: *macos-steps
+
+  test-package-windows:
+    name: 打包 Windows（测试用，未签名）
+    needs: windows-x64
+    if: ${{ !inputs.sign }}
+    runs-on: windows-2025
+    permissions: { contents: read }
+    steps: &windows-steps
+      - name: 配置 git
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel-unsigned-windows-x64
+          path: ${{ runner.temp }}/unsigned
+      # 用云签名服务时，在这里加上安装它的签名组件和登录的步骤。
+      - name: 签名并打包
+        env:
+          BUILD: ${{ inputs.build }}
+          SIGNTOOL_ARGS: ${{ inputs.sign && secrets.SIGNTOOL_ARGS || '' }}
+          REQUIRE_SIGNING: ${{ inputs.sign }}
+        run: |
+          temp="$(cygpath "$RUNNER_TEMP")"
+          kernel/scripts/sign-windows.sh "$temp/unsigned/unsigned.tar.gz" "$temp/dist" "$BUILD"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-windows-x64
+          path: ${{ runner.temp }}/dist/
+          compression-level: 0
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 30
+
+  sign-windows:
+    name: 签名 Windows
+    needs: windows-x64
+    if: inputs.sign
+    runs-on: windows-2025
+    environment: kernel-signing
+    permissions: { contents: read }
+    steps: *windows-steps

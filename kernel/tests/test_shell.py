@@ -1,0 +1,211 @@
+"""用假的 ninja、signtool 和编译树测试 shell 脚本，不需要 Chromium 源码。"""
+
+import hashlib
+import os
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import unittest
+import zipfile
+from pathlib import Path
+
+from bottreas_kernel import KERNEL_DIR
+
+SCRIPTS = KERNEL_DIR / "scripts"
+VERSION = (KERNEL_DIR / "VERSION").read_text().strip()
+
+
+@unittest.skipIf(os.name == "nt", "由原生 Python 启动时拿不到 Git Bash 的路径环境")
+class ShellTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.work = self.dir / "含 空格" / "work"
+        self.out = self.work / "src/out/Release"
+        self.out.mkdir(parents=True)
+        (self.dir / "temp").mkdir()
+        self.output = self.dir / "output"
+
+    def run_script(self, script, *args, **env):
+        self.output.write_text("")
+        # macOS 上用系统自带的 bash 3.2，与托管机一致。
+        return subprocess.run(
+            ["/bin/bash", SCRIPTS / script, *map(str, args)], capture_output=True, text=True,
+            timeout=60, env=os.environ | {
+                "PLATFORM": "macos-arm64", "BOTTREAS_WORK": str(self.work),
+                "RUNNER_TEMP": str(self.dir / "temp"), "GITHUB_OUTPUT": str(self.output),
+                "GITHUB_STEP_SUMMARY": str(self.dir / "summary"),
+                "MACOS_IDENTITY": "", "SIGNTOOL_ARGS": "",
+            } | env)
+
+
+class BuildTest(ShellTest):
+    def ninja(self, body):
+        path = self.work / "src/third_party/ninja/ninja"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"#!/bin/bash\n{body}\n")
+        path.chmod(0o755)
+
+    def build(self, seconds):
+        # 让截止时间落在 seconds 秒之后。
+        return self.run_script("build.sh", "build", BUILD_UNTIL_MINUTE="0", MIN_BUDGET_SECONDS="1",
+                               JOB_START=str(int(time.time()) + seconds))
+
+    def test_finished(self):
+        self.ninja(f'echo "$PWD $*" > "{self.dir}/args"')
+        result = self.build(30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.output.read_text(), "status=finished\n")
+        args = (self.dir / "args").read_text()
+        self.assertTrue(args.startswith(f"{self.work}/src -C out/Release -j "), args)
+        self.assertTrue(args.endswith(" chrome chrome/installer/mac\n"), args)
+
+    def test_stopped_when_time_is_up(self):
+        # 停的必须是 ninja 自己，不能只停掉外层 shell。
+        self.ninja(f'trap \'echo stopped > "{self.dir}/trap"; exit 130\' TERM\n'
+                   "for i in $(seq 200); do sleep 0.1; done")
+        started = time.monotonic()
+        result = self.build(3)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.output.read_text(), "status=running\n")
+        self.assertTrue((self.dir / "trap").exists())
+        self.assertLess(time.monotonic() - started, 15)
+
+    def test_failure(self):
+        self.ninja('echo "foo.cc:1: error: bad"; exit 3')
+        result = self.build(30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.output.read_text(), "")
+        self.assertIn("foo.cc:1: error: bad", (self.dir / "summary").read_text())
+
+    def test_no_time_left(self):
+        self.ninja("exit 1")
+        self.assertEqual(self.build(-10).returncode, 0)
+        self.assertEqual(self.output.read_text(), "status=running\n")
+
+    def test_prepare_only_runs_on_github_hosted(self):
+        # 换掉会删东西的命令：就算检查失效，测试也不能动到本机。
+        stubs = self.dir / "stubs"
+        stubs.mkdir()
+        for name in ("rm", "sudo", "xcrun", "xcode-select", "xcodebuild", "mdutil"):
+            (stubs / name).write_text(f'#!/bin/bash\necho {name} >> "{self.dir}/called"\n')
+            (stubs / name).chmod(0o755)
+        path = f"{stubs}{os.pathsep}{os.environ['PATH']}"
+        for actions, environment in (("", ""), ("true", ""), ("true", "self-hosted")):
+            with self.subTest(actions=actions, environment=environment):
+                result = self.run_script("build.sh", "prepare", PATH=path,
+                                         GITHUB_ACTIONS=actions, RUNNER_ENVIRONMENT=environment)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("托管机", result.stderr + result.stdout)
+                self.assertFalse((self.dir / "called").exists())
+
+    @unittest.skipUnless(shutil.which("zstd"), "需要 zstd")
+    def test_save_and_restore(self):
+        (self.out / "a.o").write_bytes(os.urandom(5000))
+        (self.out / "tool").write_text("x")
+        (self.out / "tool").chmod(0o755)
+        (self.out / "link").symlink_to("a.o")
+        os.utime(self.out / "a.o", (1_700_000_000, 1_700_000_000))
+        content = (self.out / "a.o").read_bytes()
+        result = self.run_script("build.sh", "save")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        shutil.rmtree(self.work, ignore_errors=True)
+
+        result = self.run_script("build.sh", "restore")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.out / "a.o").read_bytes(), content)
+        # ninja 靠修改时间判断要不要重编。
+        self.assertEqual((self.out / "a.o").stat().st_mtime, 1_700_000_000)
+        self.assertEqual((self.out / "tool").stat().st_mode & 0o777, 0o755)
+        self.assertEqual(os.readlink(self.out / "link"), "a.o")
+
+    @unittest.skipUnless(shutil.which("zstd"), "需要 zstd")
+    def test_restore_rejects_a_damaged_tree(self):
+        self.run_script("build.sh", "save")
+        part = next((self.dir / "temp/kernel-state").glob("*.part-*"))
+        part.write_bytes(part.read_bytes()[:-1] + b"!")
+        self.assertNotEqual(self.run_script("build.sh", "restore").returncode, 0)
+
+
+class StyleTest(unittest.TestCase):
+    def test_variables_before_chinese_text_have_braces(self):
+        # bash 3.2 会把紧跟着的中文字节当成变量名的一部分。
+        for path in SCRIPTS.glob("*.sh"):
+            for number, line in enumerate(path.read_text("utf-8").splitlines(), 1):
+                self.assertIsNone(re.search(r"\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7f]", line),
+                                  f"{path.name}:{number}")
+
+
+def pack(root, output):
+    with tarfile.open(output, "w:gz") as archive:
+        archive.add(root, ".")
+
+
+class SignTest(ShellTest):
+    def check_hash(self, package):
+        digest = hashlib.sha256(package.read_bytes()).hexdigest()
+        self.assertEqual(Path(f"{package}.sha256").read_text().split()[0], digest)
+
+    @unittest.skipUnless(sys.platform == "darwin", "需要 codesign")
+    def test_macos_without_identity(self):
+        app = self.dir / "in/Bottreas.app/Contents"
+        (app / "MacOS").mkdir(parents=True)
+        shutil.copy("/usr/bin/true", app / "MacOS/Bottreas")
+        (app / "Info.plist").write_bytes(plistlib.dumps({
+            "CFBundleExecutable": "Bottreas", "CFBundleIdentifier": "com.bottreas.browser.kernel",
+            "CFBundleShortVersionString": VERSION, "CFBundlePackageType": "APPL"}))
+        pack(self.dir / "in", self.dir / "unsigned.tar.gz")
+        result = self.run_script("sign-macos.sh", self.dir / "unsigned.tar.gz", self.dir / "dist", 1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        package = self.dir / f"dist/bottreas-kernel-{VERSION}-1-macos-arm64-unsigned.zip"
+        self.check_hash(package)
+        subprocess.run(["ditto", "-x", "-k", package, self.dir / "x"], check=True)
+        subprocess.run(["codesign", "--verify", "--strict", self.dir / "x/Bottreas.app"], check=True)
+
+    def windows_input(self):
+        root = self.dir / "in/bottreas-kernel"
+        (root / VERSION).mkdir(parents=True)
+        (root / "chrome.exe").write_text("exe")
+        (root / VERSION / "chrome.dll").write_text("dll")
+        (root / VERSION / "d3dcompiler_47.dll").write_text("SIGNED")
+        pack(self.dir / "in", self.dir / "unsigned.tar.gz")
+
+    def test_windows(self):
+        self.windows_input()
+        tool = self.dir / "signtool"
+        tool.write_text(
+            '#!/bin/bash\nif [[ $1 == verify ]]; then grep -q SIGNED "${@: -1}"; exit; fi\n'
+            f'printf "%s\\n" "$@" > "{self.dir}/sign-args"\n'
+            'for f in "$@"; do if [[ -f $f ]]; then echo SIGNED >> "$f"; fi; done\n')
+        tool.chmod(0o755)
+        result = self.run_script("sign-windows.sh", self.dir / "unsigned.tar.gz", self.dir / "dist", 1,
+                                 SIGNTOOL=str(tool), SIGNTOOL_ARGS="/sha1\nAB CD\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        package = self.dir / f"dist/bottreas-kernel-{VERSION}-1-windows-x64.zip"
+        self.check_hash(package)
+        with zipfile.ZipFile(package) as archive:
+            self.assertIn(b"SIGNED", archive.read("bottreas-kernel/chrome.exe"))
+            self.assertEqual(archive.read(f"bottreas-kernel/{VERSION}/d3dcompiler_47.dll"), b"SIGNED")
+        self.assertEqual((self.dir / "sign-args").read_text().splitlines()[-4:],
+                         ["/sha1", "AB CD", f"{VERSION}/chrome.dll", "chrome.exe"])
+
+    def test_windows_without_certificate(self):
+        self.windows_input()
+        result = self.run_script("sign-windows.sh", self.dir / "unsigned.tar.gz", self.dir / "dist", 1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.check_hash(self.dir / f"dist/bottreas-kernel-{VERSION}-1-windows-x64-unsigned.zip")
+
+    def test_required_signing(self):
+        self.windows_input()
+        result = self.run_script("sign-windows.sh", self.dir / "unsigned.tar.gz", self.dir / "dist", 1,
+                                 REQUIRE_SIGNING="true")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(list((self.dir / "dist").iterdir()), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
