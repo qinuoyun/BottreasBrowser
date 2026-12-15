@@ -1,0 +1,30 @@
+# 两个平台共用的 GN 参数。以官方发布配置为基础；is_official_build 会带上
+# ThinLTO、PGO、CFI 和发布级别的优化。
+is_official_build = true
+is_debug = false
+is_component_build = false
+
+# 谷歌品牌需要内部资源，也会打开上报，不能启用。
+is_chrome_branded = false
+
+# H.264、AAC、HEVC。发布前需要确认专利许可，见设计第 14 节。
+proprietary_codecs = true
+ffmpeg_branding = "Chrome"
+
+# 非谷歌品牌的构建默认启用一套测试用的实验配置，正式产品不应带上它。
+disable_fieldtrial_testing_config = true
+
+# Widevine 需要单独授权，第一阶段不做。
+enable_widevine = false
+
+# 托管机的磁盘和时间都有限，不生成调试符号。
+symbol_level = 0
+blink_symbol_level = 0
+v8_symbol_level = 0
+
+# 编译机的 SDK 可能比 Chromium 测试过的新，弃用警告不应中断编译。
+treat_warnings_as_errors = false
+
+# 编译要分段接力，用可以随时停下再继续的 ninja，不用 siso 和远程编译。
+use_siso = false
+use_remoteexec = false

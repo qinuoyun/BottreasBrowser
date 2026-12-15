@@ -11,7 +11,7 @@ use bottreas_core::cdp::Cdp;
 use bottreas_core::manager::{Config, Manager, RunState};
 use bottreas_core::model::{EnvInput, ProxyInput, Scheme};
 use bottreas_core::process::{Kernel, kill_group, owner};
-use bottreas_core::secrets::MemoryStore;
+use bottreas_core::secrets::{MemoryStore, SecretStore, proxy_key};
 use serde_json::{Value, json};
 
 fn manager(dir: &Path) -> Arc<Manager> {
@@ -19,7 +19,7 @@ fn manager(dir: &Path) -> Arc<Manager> {
     let extra = vec!["--headless=new".into(), "--use-mock-keychain".into()];
     let kernel = Kernel::detect(Path::new(&path), extra).unwrap();
     let secrets = Arc::new(MemoryStore::default());
-    Manager::open(Config { data_dir: dir.into(), kernel, secrets }).unwrap()
+    Manager::open(Config { data_dir: dir.into(), kernel: Some(kernel), secrets }).unwrap()
 }
 
 async fn wait_state(manager: &Manager, id: &str, state: RunState) {
@@ -146,7 +146,7 @@ async fn only_one_manager_per_data_directory() {
     let first = manager(dir.path());
     let config = Config {
         data_dir: dir.path().into(),
-        kernel: Kernel { executable: "/unused".into(), major: 1, extra_args: vec![] },
+        kernel: None,
         secrets: Arc::new(MemoryStore::default()),
     };
     assert_eq!(Manager::open(config).err().unwrap().code(), "conflict");
@@ -165,7 +165,11 @@ async fn stop_all_also_stops_an_environment_that_is_still_starting() {
     let manager = manager(dir.path());
     let id = manager.create_environment(&EnvInput::named("a")).unwrap().env.id;
     start_in_background(&manager, &id).await;
+    assert!(manager.busy());
     manager.stop_all().await;
+    assert!(!manager.busy());
+    // 正在退出时，排队中的批量启动和 API 都不能再打开浏览器。
+    assert_eq!(manager.start(&id).await.unwrap_err().code(), "conflict");
     assert_eq!(manager.environment(&id).unwrap().state, RunState::Stopped);
     assert_eq!(owner(&dir.path().join("envs").join(&id)), None);
 }
@@ -190,4 +194,63 @@ async fn stop_all_does_not_wait_for_a_silent_proxy() {
     start_in_background(&manager, &id).await;
     tokio::time::timeout(Duration::from_secs(3), manager.stop_all()).await.unwrap();
     assert_eq!(manager.environment(&id).unwrap().state, RunState::Stopped);
+}
+
+#[tokio::test]
+async fn without_a_kernel_everything_but_starting_works() {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(MemoryStore::default());
+    let manager =
+        Manager::open(Config { data_dir: dir.path().into(), kernel: None, secrets }).unwrap();
+    let id = manager.create_environment(&EnvInput::named("a")).unwrap().env.id;
+    assert_eq!(manager.start(&id).await.unwrap_err().code(), "kernel_missing");
+    assert_eq!(manager.environment(&id).unwrap().state, RunState::Stopped);
+}
+
+#[tokio::test]
+async fn testing_an_unsaved_proxy_leaves_no_trace() {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(MemoryStore::default());
+    let config = Config { data_dir: dir.path().into(), kernel: None, secrets: secrets.clone() };
+    let manager = Manager::open(config).unwrap();
+    manager.set_check_url(Some("http://exit-check.invalid/")).unwrap();
+    let web = support::web().await;
+    let upstream = support::proxy(Scheme::Http, web).await;
+    let mut input = ProxyInput {
+        name: "p".into(),
+        scheme: Scheme::Http,
+        host: "127.0.0.1".into(),
+        port: upstream.upstream.port,
+        username: Some("user".into()),
+        password: Some("pass".into()),
+    };
+    assert_eq!(manager.test_proxy(&input, None).await.unwrap().ip, "203.0.113.9");
+    assert!(manager.store.proxies().unwrap().is_empty());
+
+    // 编辑时没有重填密码，用已保存的；清空就是不用密码。
+    let saved = manager.create_proxy(&input).unwrap();
+    input.password = None;
+    manager.test_proxy(&input, Some(&saved.id)).await.unwrap();
+    assert_eq!(manager.test_proxy(&input, None).await.unwrap_err().code(), "proxy_auth");
+    input.password = Some("wrong".into());
+    let error = manager.test_proxy(&input, Some(&saved.id)).await.unwrap_err();
+    assert_eq!(error.code(), "proxy_auth");
+    assert_eq!(manager.store.proxy(&saved.id).unwrap(), saved);
+    assert_eq!(secrets.get(&proxy_key(&saved.id)).unwrap().as_deref(), Some("pass"));
+}
+
+#[test]
+fn check_url_accepts_web_addresses_and_can_be_reset() {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(MemoryStore::default());
+    let manager =
+        Manager::open(Config { data_dir: dir.path().into(), kernel: None, secrets }).unwrap();
+    let default = manager.check_url().unwrap();
+    for bad in ["", "ipinfo.io", "file:///etc/hosts", "http://"] {
+        assert_eq!(manager.set_check_url(Some(bad)).unwrap_err().code(), "invalid");
+    }
+    manager.set_check_url(Some("https://check.test/json")).unwrap();
+    assert_eq!(manager.check_url().unwrap(), "https://check.test/json");
+    manager.set_check_url(None).unwrap();
+    assert_eq!(manager.check_url().unwrap(), default);
 }

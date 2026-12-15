@@ -23,6 +23,8 @@ impl From<Error> for ApiError {
             Error::Conflict(_) => StatusCode::CONFLICT,
             Error::Invalid(_) => StatusCode::BAD_REQUEST,
             Error::Proxy(_) | Error::Browser(_) => StatusCode::BAD_GATEWAY,
+            Error::KernelMissing => StatusCode::SERVICE_UNAVAILABLE,
+            Error::Network(_) | Error::PortInUse(_) => StatusCode::INTERNAL_SERVER_ERROR,
             Error::Secret(_) | Error::Db(_) | Error::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
         Self::new(status, error.code(), error.to_string())

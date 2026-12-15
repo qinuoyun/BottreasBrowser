@@ -18,10 +18,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let extra = vec!["--headless=new".into(), "--use-mock-keychain".into()];
     let kernel = Kernel::detect(Path::new(&path), extra)?;
     let secrets = Arc::new(MemoryStore::default());
-    let config = Config { data_dir: data_dir.into(), kernel, secrets: secrets.clone() };
+    let config =
+        Config { data_dir: data_dir.into(), kernel: Some(kernel), secrets: secrets.clone() };
     let manager = Manager::open(config)?;
     if let Ok(url) = std::env::var("BOTTREAS_CHECK_URL") {
-        manager.store.set_setting("check_url", &url)?;
+        manager.set_check_url(Some(&url))?;
     }
     let server = bottreas_api::serve(manager.clone(), secrets, 0).await?;
     println!("{}", serde_json::json!({"port": server.port(), "token": server.token()}));

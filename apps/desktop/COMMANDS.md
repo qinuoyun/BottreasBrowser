@@ -79,7 +79,7 @@
 | 命令 | 参数 | 返回 | 说明 | 可能的错误 |
 |---|---|---|---|---|
 | `settings_get` | 无 | `Settings` | 设置 `check_url`，默认值用 `check::DEFAULT_CHECK_URL` | |
-| `settings_set_check_url` | `url: string \| null` | `Settings` | `null` 恢复默认。只接受 http 和 https。待补：核心需要一个删除设置项的方法，或约定空值等于默认 | `invalid` |
+| `settings_set_check_url` | `url: string \| null` | `Settings` | `null` 恢复默认。只接受 http 和 https。对应 `Manager::set_check_url` | `invalid` |
 | `log_open_dir` | 无 | `null` | 在访达或资源管理器中打开日志目录 | `io` |
 
 ```ts
@@ -99,14 +99,14 @@ interface Settings { check_url: string; default_check_url: string; log_dir: stri
 interface ApiStatus { enabled: boolean; port: number; error: { code: string; message: string } | null }
 ```
 
-- 待补：把 `enabled` 和 `port` 存进设置表，应用启动时按它们开启 API。
+- `enabled` 和 `port` 存在设置表里，应用启动时按它们开启 API。
 - `api_configure` 失败时保持原来的配置和监听，不能先停掉旧的再报错。
 - 启动时没能监听（例如端口被占用）时，`enabled` 仍为 `true`，原因放在 `error` 里。
 - API 没开启时调用后两个命令返回 `conflict`。界面此时不显示令牌。
 
 ## 内核
 
-全部待补，依赖内核计划。
+下载和安装待补，依赖内核发布。目前 `kernel_status` 只报告有没有可用的内核，另外两个命令返回 `network`。
 
 | 命令 | 参数 | 返回 | 说明 | 可能的错误 |
 |---|---|---|---|---|

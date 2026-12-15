@@ -11,10 +11,11 @@ use std::sync::{Arc, RwLock};
 use axum::Router;
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::routing::{any, get, post};
-use bottreas_core::Result;
 use bottreas_core::manager::Manager;
 use bottreas_core::secrets::SecretStore;
+use bottreas_core::{Error, Result};
 use tokio::net::TcpListener;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
@@ -26,14 +27,17 @@ pub(crate) struct Api {
     manager: Arc<Manager>,
     token: Arc<RwLock<String>>,
     port: u16,
+    /// `Server` 丢弃后，发送端随之消失。
+    open: watch::Receiver<()>,
 }
 
-/// 正在运行的 API。丢弃它会停止监听。
+/// 正在运行的 API。丢弃它会停止监听，并断开已经连上的客户端。
 pub struct Server {
     addr: SocketAddr,
     token: Arc<RwLock<String>>,
     secrets: Arc<dyn SecretStore>,
     task: JoinHandle<()>,
+    _open: watch::Sender<()>,
 }
 
 impl Server {
@@ -78,14 +82,19 @@ pub async fn serve(
             token
         }
     };
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+    let listener =
+        TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await.map_err(|e| match e.kind() {
+            std::io::ErrorKind::AddrInUse => Error::PortInUse(port),
+            _ => e.into(),
+        })?;
     let addr = listener.local_addr()?;
     let token = Arc::new(RwLock::new(token));
-    let app = router(Api { manager, token: token.clone(), port: addr.port() });
+    let (_open, open) = watch::channel(());
+    let app = router(Api { manager, token: token.clone(), port: addr.port(), open });
     let task = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    Ok(Server { addr, token, secrets, task })
+    Ok(Server { addr, token, secrets, task, _open })
 }
 
 fn router(api: Api) -> Router {

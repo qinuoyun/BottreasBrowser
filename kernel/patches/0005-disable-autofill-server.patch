@@ -1,0 +1,20 @@
+标题: 关闭自动填充与谷歌服务器的通信
+目的: 默认会把表单结构的签名发给谷歌查询字段类型并上传统计。关闭后只用本机规则识别字段，
+  自动填充本身仍可用。
+影响文件:
+  components/autofill/core/common/autofill_debug_features.cc
+验证: 能应用到 160.0.8195.20 的源码。未编译。
+
+diff --git a/components/autofill/core/common/autofill_debug_features.cc b/components/autofill/core/common/autofill_debug_features.cc
+index 6acf5c60ef7d..c4da98e086e6 100644
+--- a/components/autofill/core/common/autofill_debug_features.cc
++++ b/components/autofill/core/common/autofill_debug_features.cc
+@@ -140,7 +140,7 @@ BASE_FEATURE_PARAM(std::string,
+ // autofill server API url up to the parent "directory" of the "query" and
+ // "upload" resources.
+ // i.e., https://other.autofill.server:port/tbproxy/af/
+-BASE_FEATURE(kAutofillServerCommunication, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kAutofillServerCommunication, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // When set to a non-zero value, the value is attached as an experiment ID to
+ // all predictions requests to the Autofill server, as if it were an active GWS
