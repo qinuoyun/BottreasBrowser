@@ -200,11 +200,16 @@ pub async fn crash(manager: &Manager, data_dir: &Path, id: &str) {
         std::fs::read_to_string(&preferences).is_ok_and(|text| text.contains(r#""Crashed""#))
     })
     .await;
-    kill_group(owner(&dir).unwrap());
+    kill(manager, data_dir, id).await;
+}
+
+/// 立刻强制结束浏览器，等主控发现。
+pub async fn kill(manager: &Manager, data_dir: &Path, id: &str) {
+    kill_group(owner(&data_dir.join("envs").join(id)).unwrap());
     wait_until(|| manager.environment(id).unwrap().state == RunState::Crashed).await;
 }
 
-async fn wait_until(ready: impl Fn() -> bool) {
+pub async fn wait_until(ready: impl Fn() -> bool) {
     for _ in 0..300 {
         if ready() {
             return;
@@ -212,4 +217,14 @@ async fn wait_until(ready: impl Fn() -> bool) {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     panic!("等了 30 秒仍不满足条件");
+}
+
+pub async fn wait_until_async(ready: impl AsyncFn() -> bool) {
+    for _ in 0..50 {
+        if ready().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("等了 5 秒仍不满足条件");
 }

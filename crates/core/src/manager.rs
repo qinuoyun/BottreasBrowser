@@ -77,6 +77,8 @@ pub struct Manager {
 struct Slot {
     state: RunState,
     live: Option<Live>,
+    /// 上次是异常退出，标签页还没恢复。启动失败时保留，下次再恢复。
+    crashed: bool,
     /// 退出应用时用它放弃还没开浏览器的启动。
     cancel: Arc<Notify>,
 }
@@ -323,7 +325,7 @@ impl Manager {
 
     /// 启动环境，等它就绪。已在运行则直接返回。
     pub async fn start(self: &Arc<Self>, id: &str) -> Result<()> {
-        let (restore_tabs, cancel) = {
+        let (kept_home, cancel) = {
             let mut slots = self.slots();
             if self.closing.load(Ordering::Relaxed) {
                 return Err(Error::Conflict("应用正在退出".into()));
@@ -339,20 +341,26 @@ impl Manager {
                 RunState::Stopping => return Err(Error::Conflict("环境正在停止".into())),
                 RunState::Stopped | RunState::Crashed => {}
             }
-            let crashed = slot.state == RunState::Crashed;
+            slot.crashed = slot.state == RunState::Crashed;
             slot.state = RunState::Starting;
             slot.cancel = Arc::default();
-            (crashed, slot.cancel.clone())
+            // 只有异常退出的环境还留着首页。
+            (self.homes().contains_key(id), slot.cancel.clone())
         };
         self.changed(id);
         // 放进独立任务：调用方中途放弃（例如断开 HTTP 请求）时，状态不会卡在启动中。
         let (manager, id) = (self.clone(), id.to_string());
         let task = tokio::spawn(async move {
-            let result = manager.launch(&id, restore_tabs, &cancel).await;
+            let result = manager.launch(&id, kept_home, &cancel).await;
             if result.is_err() {
                 let mut slots = manager.slots();
-                slots.insert(id.clone(), Slot::default());
-                manager.homes().remove(&id);
+                let crashed = slots.get(&id).is_some_and(|slot| slot.crashed);
+                let state = if crashed { RunState::Crashed } else { RunState::Stopped };
+                slots.insert(id.clone(), Slot { state, ..Default::default() });
+                // 原来的首页要留给以后恢复的标签页。
+                if !kept_home {
+                    manager.homes().remove(&id);
+                }
             }
             manager.changed(&id);
             result
@@ -360,7 +368,7 @@ impl Manager {
         task.await.map_err(|e| Error::Browser(e.to_string()))?
     }
 
-    async fn launch(self: &Arc<Self>, id: &str, restore_tabs: bool, cancel: &Notify) -> Result<()> {
+    async fn launch(self: &Arc<Self>, id: &str, kept_home: bool, cancel: &Notify) -> Result<()> {
         let kernel = self.kernel.as_ref().ok_or(Error::KernelMissing)?;
         let env = self.store.environment(id)?;
         if env.kernel_major.is_some_and(|used| used > kernel.major) {
@@ -371,6 +379,13 @@ impl Manager {
         if let Some(pid) = process::owner(&dir) {
             return Err(Error::Conflict(format!("环境数据正被另一个进程（{pid}）使用")));
         }
+        // 应用重启后内存里没有记录，再看浏览器自己记的。
+        let restore_tabs = {
+            let mut slots = self.slots();
+            let slot = slots.entry(id.into()).or_default();
+            slot.crashed |= crashed_on_disk(&dir);
+            slot.crashed
+        };
 
         let proxy = env.input.proxy_id.as_deref().map(|id| self.store.proxy(id)).transpose()?;
         let (forwarder, link) = match &proxy {
@@ -394,8 +409,7 @@ impl Manager {
         };
 
         // 首页服务还用来读取环境信息，所以不打开首页时也要启动，读完再关。
-        let kept = restore_tabs && self.homes().contains_key(id);
-        if kept {
+        if kept_home {
             if let Some(home) = self.homes().get(id) {
                 home.relink(link);
             }
@@ -405,7 +419,9 @@ impl Manager {
         let home_url = self.homes().get(id).map(Home::url);
         let (first_page, keep_home) = if restore_tabs {
             forget_crash(&dir)?;
-            (FirstPage::Restore, kept)
+            // 恢复的标签页里，首页的旧地址已失效时，另外打开新的。
+            let reopen = !kept_home && env.input.start_url.is_none();
+            (FirstPage::Restore(home_url.filter(|_| reopen)), kept_home || reopen)
         } else if let Some(url) = &env.input.start_url {
             (FirstPage::Url(url.clone()), false)
         } else {
@@ -479,6 +495,8 @@ impl Manager {
                 let stopped = clean || slot.state == RunState::Stopping;
                 slot.state = if stopped { RunState::Stopped } else { RunState::Crashed };
                 if stopped {
+                    // 关不掉而强制结束的也算正常停止，下次不恢复标签页。
+                    let _ = forget_crash(&manager.env_dir(&id));
                     manager.homes().remove(&id);
                 }
                 // 转发端口随 Live 一起关闭。
@@ -592,25 +610,38 @@ async fn forward(input: &ProxyInput, password: Option<String>) -> Result<Forward
     .await
 }
 
+const CRASHED: &str = r#""exit_type":"Crashed""#;
+const NORMAL: &str = r#""exit_type":"Normal""#;
+
+fn crashed_on_disk(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join("Default").join("Preferences"))
+        .is_ok_and(|text| text.contains(CRASHED))
+}
+
 /// 配置里记着异常退出时，Chromium 会忽略 `--restore-last-session`，只开一个新标签页。
-/// 只在浏览器没有运行时调用。
+/// 没有配置时它也不恢复，所以补一份最小的。只在浏览器没有运行时调用。
 fn forget_crash(dir: &Path) -> Result<()> {
-    let path = dir.join("Default").join("Preferences");
-    // 启动后很快就崩溃时还没有这个文件。
-    let Ok(text) = std::fs::read_to_string(&path) else { return Ok(()) };
-    let fixed = text.replace(r#""exit_type":"Crashed""#, r#""exit_type":"Normal""#);
-    if fixed != text {
-        // 先写到旁边再换名，中途断电不会毁掉配置。
-        let temporary = path.with_extension("bottreas");
-        std::fs::write(&temporary, fixed)?;
-        std::fs::rename(&temporary, &path)?;
-    }
+    let profile = dir.join("Default");
+    let path = profile.join("Preferences");
+    let fixed = match std::fs::read_to_string(&path) {
+        Ok(text) if text.contains(CRASHED) => text.replace(CRASHED, NORMAL),
+        // 首次启动约十秒内就崩溃时，标签页已有记录，配置还没写。
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && profile.is_dir() => {
+            format!(r#"{{"profile":{{{NORMAL}}}}}"#)
+        }
+        _ => return Ok(()),
+    };
+    // 先写到旁边再换名，中途断电不会毁掉配置。
+    let temporary = path.with_extension("bottreas");
+    std::fs::write(&temporary, fixed)?;
+    std::fs::rename(&temporary, &path)?;
     Ok(())
 }
 
 enum FirstPage {
     Url(String),
-    Restore,
+    /// 恢复上次的标签页，再另外打开一个网址。
+    Restore(Option<String>),
     NewTab,
 }
 
@@ -640,7 +671,10 @@ fn arguments(
     args.extend(extra.iter().map(OsString::from));
     match first_page {
         FirstPage::Url(url) => args.push(url.into()),
-        FirstPage::Restore => args.push("--restore-last-session".into()),
+        FirstPage::Restore(url) => {
+            args.push("--restore-last-session".into());
+            args.extend(url.map(OsString::from));
+        }
         FirstPage::NewTab => {}
     }
     args
@@ -688,7 +722,29 @@ mod tests {
     }
 
     #[test]
+    fn forgetting_a_crash_keeps_other_preferences() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("Default");
+        let path = profile.join("Preferences");
+        // 还没用过的环境不创建任何东西。
+        forget_crash(dir.path()).unwrap();
+        assert!(!profile.exists());
+
+        std::fs::create_dir(&profile).unwrap();
+        forget_crash(dir.path()).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text, r#"{"profile":{"exit_type":"Normal"}}"#);
+
+        std::fs::write(&path, r#"{"a":1,"profile":{"exit_type":"Crashed","name":"x"}}"#).unwrap();
+        assert!(crashed_on_disk(dir.path()));
+        forget_crash(dir.path()).unwrap();
+        assert!(!crashed_on_disk(dir.path()));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text, r#"{"a":1,"profile":{"exit_type":"Normal","name":"x"}}"#);
+    }
+
+    #[test]
     fn restoring_tabs_does_not_open_the_start_page() {
-        assert_eq!(args(None, FirstPage::Restore).last().unwrap(), "--restore-last-session");
+        assert_eq!(args(None, FirstPage::Restore(None)).last().unwrap(), "--restore-last-session");
     }
 }

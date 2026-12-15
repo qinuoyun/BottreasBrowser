@@ -102,6 +102,88 @@ async fn tabs_come_back_after_a_crash() {
 }
 
 #[tokio::test]
+async fn tabs_come_back_when_the_app_restarted_after_a_crash() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = manager(dir.path());
+    let mut env = EnvInput::named("a");
+    env.start_url = Some(format!("http://{}/", support::web().await));
+    let id = first.create_environment(&env).unwrap().env.id;
+    first.start(&id).await.unwrap();
+    support::crash(&first, dir.path(), &id).await;
+    first.stop_all().await;
+    drop(first);
+
+    let second = manager(dir.path());
+    let before = env.start_url.take().unwrap();
+    second.update_environment(&id, &env).unwrap();
+    second.start(&id).await.unwrap();
+    let cdp = second.cdp(&id).unwrap();
+    support::wait_page(&cdp, &before).await;
+    // 原来的首页服务已经随应用退出，要另外打开新的。
+    support::wait_until_async(async || support::pages(&cdp).await.len() == 2).await;
+    second.stop_all().await;
+}
+
+#[tokio::test]
+async fn tabs_come_back_after_a_failed_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = manager(dir.path());
+    let mut env = EnvInput::named("a");
+    let id = manager.create_environment(&env).unwrap().env.id;
+    manager.start(&id).await.unwrap();
+    let home =
+        support::pages(&manager.cdp(&id).unwrap()).await[0]["url"].as_str().unwrap().to_string();
+    assert!(home.starts_with("http://127.0.0.1:"), "{home}");
+    support::crash(&manager, dir.path(), &id).await;
+
+    let dead = ProxyInput {
+        name: "p".into(),
+        scheme: Scheme::Http,
+        host: "127.0.0.1".into(),
+        port: 9,
+        username: None,
+        password: None,
+    };
+    env.proxy_id = Some(manager.create_proxy(&dead).unwrap().id);
+    manager.update_environment(&id, &env).unwrap();
+    manager.start(&id).await.unwrap_err();
+    assert_eq!(manager.environment(&id).unwrap().state, RunState::Crashed);
+
+    env.proxy_id = None;
+    manager.update_environment(&id, &env).unwrap();
+    manager.start(&id).await.unwrap();
+    let cdp = manager.cdp(&id).unwrap();
+    support::wait_page(&cdp, &home).await;
+    // 标题来自首页服务，打不开时没有。
+    support::wait_until_async(async || {
+        support::pages(&cdp).await.iter().any(|p| p["url"] == home.as_str() && p["title"] == "a")
+    })
+    .await;
+    manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn tabs_come_back_after_a_crash_soon_after_the_first_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = manager(dir.path());
+    let mut env = EnvInput::named("a");
+    env.start_url = Some(format!("http://{}/", support::web().await));
+    let id = manager.create_environment(&env).unwrap().env.id;
+    manager.start(&id).await.unwrap();
+    // 标签页记录启动几秒后写好，这时还没有配置文件。
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let preferences = dir.path().join("envs").join(&id).join("Default").join("Preferences");
+    assert!(!preferences.exists());
+    support::kill(&manager, dir.path(), &id).await;
+
+    let before = env.start_url.take().unwrap();
+    manager.update_environment(&id, &env).unwrap();
+    manager.start(&id).await.unwrap();
+    support::wait_page(&manager.cdp(&id).unwrap(), &before).await;
+    manager.stop_all().await;
+}
+
+#[tokio::test]
 async fn proxy_failure_blocks_start_and_changes_ask_for_restart() {
     let dir = tempfile::tempdir().unwrap();
     let manager = manager(dir.path());
