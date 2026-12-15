@@ -1,12 +1,14 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { MemoryBackend } from "./platform/memory";
 import type { Backend } from "./platform/types";
+import { toggleTheme } from "./lib/theme";
 import { useActions, useAppState, useBackend } from "./state/context";
-import { Button, Notice } from "./ui/components";
-import { Icon, type IconName } from "./ui/icons";
+import { Button, IconButton, Notice } from "./ui/components";
+import { Sidebar, type NavItem } from "./ui/Sidebar";
 import { Toasts } from "./ui/toast";
 import { DemoPanel } from "./views/DemoPanel";
 import { EnvironmentsView } from "./views/environments/EnvironmentsView";
+import { GroupsView } from "./views/GroupsView";
 import { ProxiesView } from "./views/proxies/ProxiesView";
 import { SettingsView } from "./views/settings/SettingsView";
 import { TrashView } from "./views/TrashView";
@@ -14,9 +16,10 @@ import { TrashView } from "./views/TrashView";
 const PAGES = [
   { hash: "#/", label: "环境", icon: "environments", View: EnvironmentsView },
   { hash: "#/proxies", label: "代理", icon: "proxies", View: ProxiesView },
-  { hash: "#/trash", label: "回收站", icon: "trash", View: TrashView },
-  { hash: "#/settings", label: "设置", icon: "settings", View: SettingsView },
-] as const satisfies { hash: string; label: string; icon: IconName; View: () => React.ReactNode }[];
+  { hash: "#/groups", label: "分组", icon: "groups", View: GroupsView },
+  { hash: "#/trash", label: "回收站", icon: "trash", View: TrashView, other: true },
+  { hash: "#/settings", label: "设置", icon: "settings", View: SettingsView, other: true },
+] as const satisfies (NavItem & { View: () => React.ReactNode })[];
 
 /** 核心不通知代理中途断开，有环境在运行时定时重读。 */
 const POLL_MS = 5000;
@@ -103,29 +106,17 @@ export function App() {
 
   return (
     <div className="shell">
-      <header className="topbar" data-tauri-drag-region>
-        <span className="logo">
-          <img src="/logo.svg" alt="" />
-          Bottreas 浏览器
-        </span>
-        {isMemory(backend) ? (
-          <button type="button" className="pill" onClick={() => setDemoOpen(true)}>
-            <span className="pill__dot" />
-            演示数据
-          </button>
-        ) : null}
-      </header>
-      <div className="body">
-        <nav className="rail" aria-label="主导航">
-          {PAGES.map((page) => (
-            <a key={page.hash} href={page.hash} aria-current={page.hash === hash ? "page" : undefined}>
-              <span className="rail__icon">
-                <Icon name={page.icon} />
-              </span>
-              {page.label}
-            </a>
-          ))}
-        </nav>
+      <Sidebar items={PAGES} current={hash} />
+      <div className="content">
+        <header className="topbar" data-tauri-drag-region>
+          {isMemory(backend) ? (
+            <button type="button" className="pill" onClick={() => setDemoOpen(true)}>
+              <span className="pill__dot" />
+              演示数据
+            </button>
+          ) : null}
+          <IconButton icon="theme" label="切换浅色或深色" onClick={toggleTheme} />
+        </header>
         <main className="main">
           {loadError ? (
             <Notice

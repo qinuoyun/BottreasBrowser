@@ -29,6 +29,10 @@ export function setTheme(choice: ThemeChoice) {
   listeners.forEach((listener) => listener());
 }
 
+export function toggleTheme() {
+  setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+}
+
 export function useTheme(): ThemeChoice {
   return useSyncExternalStore((listener) => {
     listeners.add(listener);

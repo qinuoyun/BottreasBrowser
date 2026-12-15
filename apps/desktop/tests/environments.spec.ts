@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { envRow, open, simulate } from "./helpers";
+import { envRow, filters, open, simulate } from "./helpers";
 
 test.beforeEach(async ({ page }) => open(page));
 
@@ -16,7 +16,7 @@ test("搜索和筛选，可以一次清除", async ({ page }) => {
   await expect(page.getByRole("searchbox", { name: "搜索环境" })).toBeFocused();
   await page.keyboard.type("团团");
   await expect(rows).toHaveCount(5);
-  await page.getByLabel("按标签筛选").selectOption("美国");
+  await (await filters(page)).getByLabel("按标签筛选").selectOption("美国");
   await expect(rows).toHaveCount(1);
   await page.getByLabel("按状态筛选").selectOption("running");
   await expect(page.getByText("没有符合条件的环境")).toBeVisible();
@@ -96,8 +96,8 @@ test("运行中换代理后提示重启，重启后提示消失", async ({ page 
 
 test("批量启动：最多 3 个同时启动，失败的汇总原因并可重试", async ({ page }) => {
   await simulate(page, (panel) => panel.getByLabel("代理 新加坡备用").selectOption("auth"));
-  await page.getByLabel("按分组筛选").selectOption({ label: "宠物品牌" });
-  await page.getByRole("checkbox", { name: "选择列表中的全部环境" }).check();
+  await (await filters(page)).getByLabel("按分组筛选").selectOption({ label: "宠物品牌" });
+  await page.getByRole("checkbox", { name: "选择本页全部环境" }).check();
 
   // 用页面里的观察器记录峰值，轮询会漏掉短暂的状态。
   await page.evaluate(() => {
@@ -146,7 +146,7 @@ test("代理中途断开时显示异常，环境不停止，也不提示直连",
   await expect(row).toContainText("代理异常");
   await expect(row).toContainText("连接不上代理：连接被拒绝");
   await expect(row).toContainText("运行中");
-  await page.getByLabel("按状态筛选").selectOption("attention");
+  await (await filters(page)).getByLabel("按状态筛选").selectOption("attention");
   await expect(page.getByTestId("env-row")).toHaveCount(2);
 });
 
@@ -160,14 +160,56 @@ test("移入回收站可以撤销；运行中不能删除", async ({ page }) => 
   await expect(envRow(page, "品牌总部邮箱")).toBeVisible();
 });
 
-test("管理分组：同名不重复建，删除后环境变为未分组", async ({ page }) => {
-  await page.getByRole("button", { name: "管理分组" }).click();
-  const dialog = page.getByRole("dialog", { name: "管理分组" });
-  await dialog.getByLabel("新分组名称").fill("家居品牌");
-  await dialog.getByRole("button", { name: "添加" }).click();
-  await expect(dialog.getByText("已经有同名分组")).toBeVisible();
-  await dialog.getByRole("button", { name: "删除分组 社交媒体" }).click();
-  await expect(dialog.getByRole("listitem")).toHaveCount(2);
-  await page.keyboard.press("Escape");
-  await expect(envRow(page, "团团宠物 图文")).toContainText("未分组");
+test("按表头排序，再点两次回到创建顺序", async ({ page }) => {
+  const first = page.getByTestId("env-row").first();
+  const header = page.getByRole("columnheader", { name: "最近启动" });
+  await header.getByRole("button").click();
+  await expect(header).toHaveAttribute("aria-sort", "descending");
+  await expect(first).toContainText("木里家居 美国站");
+  await expect(page.getByTestId("env-row").last()).toContainText("团团宠物 新加坡站");
+  await header.getByRole("button").click();
+  await expect(first).toContainText("团团宠物 图文");
+  await header.getByRole("button").click();
+  await expect(header).toHaveAttribute("aria-sort", "none");
+  await page.getByRole("columnheader", { name: "环境" }).getByRole("button").click();
+  await expect(first).toContainText("木里家居 德国站");
+});
+
+test("分页：翻页保留已选，全选只选本页", async ({ page }) => {
+  for (let index = 1; index <= 10; index++) {
+    await page.getByRole("button", { name: "新建环境" }).click();
+    await page.getByRole("dialog").getByLabel("名称", { exact: true }).fill(`分页 ${index}`);
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("dialog")).toBeHidden();
+  }
+  const rows = page.getByTestId("env-row");
+  await expect(rows).toHaveCount(20);
+  await page.getByRole("checkbox", { name: "选择本页全部环境" }).check();
+  await expect(page.getByText("已选 20 个")).toBeVisible();
+  await page.getByRole("button", { name: "下一页" }).click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("21");
+  await expect(page.getByRole("checkbox", { name: "选择本页全部环境" })).not.toBeChecked();
+  await expect(page.getByText("已选 20 个")).toBeVisible();
+  await page.getByLabel("每页条数").selectOption("50");
+  await expect(rows).toHaveCount(21);
+});
+
+test("备注在宽窄列表里都看得到，且只显示一处", async ({ page }) => {
+  const row = envRow(page, "木里家居 独立站后台");
+  for (const width of [1500, 1180, 760]) {
+    await page.setViewportSize({ width, height: 760 });
+    await expect(row.getByText("只在办公室用").filter({ visible: true })).toHaveCount(1);
+  }
+});
+
+test("状态说明完整显示，不被截断", async ({ page }) => {
+  await simulate(page, (panel) => panel.getByLabel("代理 新加坡备用").selectOption("auth"));
+  await page.getByRole("button", { name: "启动 团团宠物 新加坡站" }).click();
+  const reason = envRow(page, "团团宠物 新加坡站").getByText("启动失败：代理用户名或密码不正确");
+  await expect(reason).toBeVisible();
+  for (const width of [1180, 760, 420]) {
+    await page.setViewportSize({ width, height: 760 });
+    expect(await reason.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
 });

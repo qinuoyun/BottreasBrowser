@@ -17,7 +17,7 @@ npm run test:ui   # Playwright 界面测试，Chromium 和 WebKit
 |---|---|
 | `src/platform` | 后端接口、Tauri 实现、内存实现 |
 | `src/state` | 全局状态，批量启动的排队 |
-| `src/lib` | 筛选、代理导入、显示格式 |
-| `src/ui` | 基础组件和样式 |
-| `src/views` | 环境、代理、回收站、设置 |
+| `src/lib` | 筛选与排序、代理导入、显示格式 |
+| `src/ui` | 基础组件、侧栏、分页和样式 |
+| `src/views` | 环境、代理、分组、回收站、设置 |
 | `tests` | 界面测试 |

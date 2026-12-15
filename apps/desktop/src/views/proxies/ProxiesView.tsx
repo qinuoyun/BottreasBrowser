@@ -5,6 +5,7 @@ import { useActions, useAppState, useBackend } from "../../state/context";
 import type { ProxyCheck } from "../../state/store";
 import { Badge, Button, ConfirmDialog, IconButton, Page, SelectAll } from "../../ui/components";
 import { Icon } from "../../ui/icons";
+import { Pager, usePager } from "../../ui/Pager";
 import { toast } from "../../ui/toast";
 import { ImportDialog } from "./ImportDialog";
 import { ProxyDialog } from "./ProxyDialog";
@@ -32,6 +33,8 @@ export function ProxiesView() {
       .toLowerCase()
       .includes(text.trim().toLowerCase()),
   );
+  const pager = usePager(visible);
+  const pageIds = pager.items.map((proxy) => proxy.id);
   const selected = visible.filter((proxy) => checked.has(proxy.id));
   const targets = selected.length ? selected : visible;
   const checking = targets.some((proxy) => checks[proxy.id]?.status === "checking");
@@ -54,10 +57,28 @@ export function ProxiesView() {
 
   return (
     <Page
+      fill
       title="代理"
       subtitle={loaded ? `共 ${proxies.length} 个` : "正在读取…"}
       actions={
         <>
+          <IconButton icon="refresh" label="刷新" onClick={() => void refresh()} />
+          {proxies.length ? (
+            <label className="searchbox">
+              <Icon name="search" size={16} />
+              <input
+                type="search"
+                data-search
+                aria-label="搜索代理"
+                placeholder="搜索名称、地址、国家或 IP"
+                value={text}
+                onChange={(event) => {
+                  setText(event.target.value);
+                  pager.setPage(1);
+                }}
+              />
+            </label>
+          ) : null}
           <Button onClick={() => setOpen({ type: "import" })}>批量导入</Button>
           <Button variant="primary" onClick={() => setOpen({ type: "new" })}>
             <Icon name="plus" size={16} />
@@ -67,62 +88,42 @@ export function ProxiesView() {
       }
     >
       {proxies.length ? (
-        <section className="card card--flush" aria-label="代理列表">
-          <div className="toolbar" role="search">
-            <label className="searchbox">
-              <Icon name="search" size={16} />
-              <input
-                type="search"
-                data-search
-                aria-label="搜索代理"
-                placeholder="搜索名称、地址、国家或出口 IP"
-                value={text}
-                onChange={(event) => setText(event.target.value)}
-              />
-            </label>
-          </div>
-          <div className="selection">
-            <label>
-              <SelectAll
-                label="选择列表中的全部代理"
-                selected={selected.length}
-                total={visible.length}
-                onChange={(all) => select(visible.map((proxy) => proxy.id), all)}
-              />
-              <span aria-live="polite">
-                {selected.length ? `已选 ${selected.length} 个` : `显示 ${visible.length} 个`}
-              </span>
-            </label>
-            <Button size="sm" disabled={checking || !targets.length} onClick={() => void checkMany()}>
-              {checking ? "检测中…" : selected.length ? `检测所选 ${selected.length} 个` : "检测全部"}
-            </Button>
-          </div>
+        <section className="card tablecard" aria-label="代理列表">
           {visible.length ? (
-            <div role="table" aria-label="代理" className="table table--proxy">
-              <div role="row" className="table__head">
-                <span role="columnheader">
-                  <span className="sr-only">选择</span>
-                </span>
-                <span role="columnheader">名称与地址</span>
-                <span role="columnheader">出口</span>
-                <span role="columnheader">检测结果</span>
-                <span role="columnheader">使用情况</span>
-                <span role="columnheader">操作</span>
+            <div className="table-scroll">
+              <div role="table" aria-label="代理" className="table table--proxy">
+                <div role="row" className="table__head">
+                  <span role="columnheader" className="cell-check">
+                    <SelectAll
+                      label="选择本页全部代理"
+                      selected={pageIds.filter((id) => checked.has(id)).length}
+                      total={pageIds.length}
+                      onChange={(all) => select(pageIds, all)}
+                    />
+                  </span>
+                  <span role="columnheader">序号</span>
+                  <span role="columnheader">名称与地址</span>
+                  <span role="columnheader">出口</span>
+                  <span role="columnheader">检测结果</span>
+                  <span role="columnheader">使用情况</span>
+                  <span role="columnheader">操作</span>
+                </div>
+                {pager.items.map((proxy, index) => (
+                  <ProxyItem
+                    key={proxy.id}
+                    proxy={proxy}
+                    index={pager.offset + index + 1}
+                    check={checks[proxy.id]}
+                    active={environments.filter((env) => env.proxy_id === proxy.id).length}
+                    trashed={trash.filter((env) => env.proxy_id === proxy.id).length}
+                    selected={checked.has(proxy.id)}
+                    onSelect={(on) => select([proxy.id], on)}
+                    onCheck={() => void checkProxies([proxy.id])}
+                    onEdit={() => setOpen({ type: "edit", proxy })}
+                    onDelete={() => setOpen({ type: "delete", proxy })}
+                  />
+                ))}
               </div>
-              {visible.map((proxy) => (
-                <ProxyItem
-                  key={proxy.id}
-                  proxy={proxy}
-                  check={checks[proxy.id]}
-                  active={environments.filter((env) => env.proxy_id === proxy.id).length}
-                  trashed={trash.filter((env) => env.proxy_id === proxy.id).length}
-                  selected={checked.has(proxy.id)}
-                  onSelect={(on) => select([proxy.id], on)}
-                  onCheck={() => void checkProxies([proxy.id])}
-                  onEdit={() => setOpen({ type: "edit", proxy })}
-                  onDelete={() => setOpen({ type: "delete", proxy })}
-                />
-              ))}
             </div>
           ) : (
             <div className="empty">
@@ -130,6 +131,17 @@ export function ProxiesView() {
               <Button onClick={() => setText("")}>清除搜索</Button>
             </div>
           )}
+          <footer className="tablefoot">
+            <div className="row-actions">
+              <Button size="sm" disabled={checking || !targets.length} onClick={() => void checkMany()}>
+                {checking ? "检测中…" : selected.length ? `检测所选 ${selected.length} 个` : "检测全部"}
+              </Button>
+              <span className="muted" aria-live="polite">
+                {selected.length ? `已选 ${selected.length} 个` : ""}
+              </span>
+            </div>
+            <Pager pager={pager} />
+          </footer>
         </section>
       ) : loaded ? (
         <section className="card empty">
@@ -170,6 +182,7 @@ export function ProxiesView() {
 
 function ProxyItem({
   proxy,
+  index,
   check,
   active,
   trashed,
@@ -180,6 +193,7 @@ function ProxyItem({
   onDelete,
 }: {
   proxy: Proxy;
+  index: number;
   check: ProxyCheck | undefined;
   active: number;
   trashed: number;
@@ -200,6 +214,9 @@ function ProxyItem({
           checked={selected}
           onChange={(event) => onSelect(event.target.checked)}
         />
+      </div>
+      <div role="cell" className="cell-index muted">
+        {index}
       </div>
       <div role="rowheader" className="cell-main">
         <div className="stack">

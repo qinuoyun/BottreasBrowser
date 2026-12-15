@@ -23,42 +23,44 @@ export function TrashView() {
   }
 
   return (
-    <Page title="回收站" subtitle="环境在这里保留 30 天，到期后连同登录数据一起删除。">
+    <Page fill title="回收站" subtitle="环境在这里保留 30 天，到期后连同登录数据一起删除。">
       {trash.length ? (
-        <section className="card card--flush" aria-label="回收站">
-          <div role="table" aria-label="已删除的环境" className="table table--trash">
-            <div role="row" className="table__head">
-              <span role="columnheader">名称</span>
-              <span role="columnheader">剩余时间</span>
-              <span role="columnheader">操作</span>
+        <section className="card tablecard" aria-label="回收站">
+          <div className="table-scroll">
+            <div role="table" aria-label="已删除的环境" className="table table--trash">
+              <div role="row" className="table__head">
+                <span role="columnheader">名称</span>
+                <span role="columnheader">剩余时间</span>
+                <span role="columnheader">操作</span>
+              </div>
+              {trash.map((env) => {
+                const days = trashDaysLeft(env.deleted_at ?? 0);
+                return (
+                  <div role="row" className="table__row" key={env.id} data-testid="trash-row">
+                    <div role="rowheader" className="cell-main">
+                      <span className="swatch" style={{ backgroundColor: env.color }} />
+                      <span className="cell-title">{env.name}</span>
+                    </div>
+                    <div role="cell" className={days <= 3 ? "cell-state text-warn" : "cell-state muted"}>
+                      {days ? `${days} 天后删除` : "即将删除"}
+                    </div>
+                    <div role="cell" className="cell-actions row-actions">
+                      <Button size="sm" aria-label={`恢复 ${env.name}`} onClick={() => void restore(env)}>
+                        恢复
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        aria-label={`彻底删除 ${env.name}`}
+                        onClick={() => setPurging(env)}
+                      >
+                        彻底删除
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
-            {trash.map((env) => {
-              const days = trashDaysLeft(env.deleted_at ?? 0);
-              return (
-                <div role="row" className="table__row" key={env.id} data-testid="trash-row">
-                  <div role="rowheader" className="cell-main">
-                    <span className="swatch" style={{ backgroundColor: env.color }} />
-                    <span className="cell-title">{env.name}</span>
-                  </div>
-                  <div role="cell" className={days <= 3 ? "cell-state text-warn" : "cell-state muted"}>
-                    {days ? `${days} 天后删除` : "即将删除"}
-                  </div>
-                  <div role="cell" className="cell-actions row-actions">
-                    <Button size="sm" aria-label={`恢复 ${env.name}`} onClick={() => void restore(env)}>
-                      恢复
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="danger"
-                      aria-label={`彻底删除 ${env.name}`}
-                      onClick={() => setPurging(env)}
-                    >
-                      彻底删除
-                    </Button>
-                  </div>
-                </div>
-              );
-            })}
           </div>
         </section>
       ) : loaded ? (

@@ -1,9 +1,22 @@
-import { useState } from "react";
-import type { Proxy, ProxyInput, Scheme } from "../../platform/types";
+import { useRef, useState } from "react";
+import { countryName } from "../../lib/format";
+import {
+  toBackendError,
+  type CheckResult,
+  type Proxy,
+  type ProxyInput,
+  type Scheme,
+} from "../../platform/types";
 import { checkProxyInput } from "../../platform/validate";
 import { useActions, useBackend } from "../../state/context";
-import { Dialog, DialogForm, Field, focusField } from "../../ui/components";
+import { Button, Dialog, DialogForm, Field, focusField } from "../../ui/components";
 import { toast } from "../../ui/toast";
+
+type Test =
+  | { status: "checking" }
+  | { status: "ok"; result: CheckResult }
+  | { status: "failed"; message: string }
+  | null;
 
 export function ProxyDialog({ proxy, onClose }: { proxy: Proxy | null; onClose: () => void }) {
   const backend = useBackend();
@@ -18,13 +31,20 @@ export function ProxyDialog({ proxy, onClose }: { proxy: Proxy | null; onClose: 
     clearPassword: false,
   });
   const [problem, setProblem] = useState<{ field: string; message: string } | null>(null);
+  const [test, setTest] = useState<Test>(null);
+  const testRun = useRef(0);
+  const body = useRef<HTMLDivElement>(null);
   const errorOf = (field: string) => (problem?.field === field ? problem.message : null);
   const change = (patch: Partial<typeof form>) => {
     setForm((current) => ({ ...current, ...patch }));
     setProblem(null);
+    // 填写内容变了，之前的检测结果就不算数，还在进行的也作废。
+    testRun.current++;
+    setTest(null);
   };
 
-  async function save(element: HTMLFormElement) {
+  /** 取出填写内容。有错时显示原因、聚焦出错的输入框并返回 null。 */
+  function read(element: HTMLFormElement): ProxyInput | null {
     const host = form.host.trim().replace(/^\[(.*)\]$/, "$1");
     const input: ProxyInput = {
       name: form.name.trim() || (host && form.port ? `${host}:${form.port.trim()}` : ""),
@@ -40,8 +60,29 @@ export function ProxyDialog({ proxy, onClose }: { proxy: Proxy | null; onClose: 
     if (found) {
       setProblem(found);
       focusField(element, found.field);
-      return false;
+      return null;
     }
+    return input;
+  }
+
+  async function runTest() {
+    const element = body.current?.closest("form");
+    const input = element && read(element);
+    if (!input) return;
+    const run = ++testRun.current;
+    setTest({ status: "checking" });
+    let next: Test;
+    try {
+      next = { status: "ok", result: await backend.testProxy(input, proxy?.id ?? null) };
+    } catch (error) {
+      next = { status: "failed", message: toBackendError(error).message };
+    }
+    if (run === testRun.current) setTest(next);
+  }
+
+  async function save(element: HTMLFormElement) {
+    const input = read(element);
+    if (!input) return false;
     if (proxy) {
       await backend.updateProxy(proxy.id, input);
       forgetCheck(proxy.id);
@@ -54,22 +95,17 @@ export function ProxyDialog({ proxy, onClose }: { proxy: Proxy | null; onClose: 
 
   return (
     <Dialog title={proxy ? "编辑代理" : "添加代理"} onClose={onClose}>
-      <DialogForm submitLabel={proxy ? "保存" : "添加"} onSubmit={save} onClose={onClose}>
-        <Field label="名称" hint="留空则使用地址和端口。">
-          {(control) => (
-            <input
-              {...control}
-              name="name"
-              className="input"
-              data-autofocus
-              autoComplete="off"
-              value={form.name}
-              onChange={(event) => change({ name: event.target.value })}
-            />
-          )}
-        </Field>
-        <div className="field-address">
-          <Field label="协议">
+      <DialogForm
+        submitLabel={proxy ? "保存" : "添加"}
+        onSubmit={save}
+        onClose={onClose}
+        extra={
+          <Button disabled={test?.status === "checking"} onClick={() => void runTest()}>
+            {test?.status === "checking" ? "检测中…" : "代理检测"}
+          </Button>
+        }
+      >
+          <Field label="代理类型">
             {(control) => (
               <select
                 {...control}
@@ -84,12 +120,15 @@ export function ProxyDialog({ proxy, onClose }: { proxy: Proxy | null; onClose: 
               </select>
             )}
           </Field>
+        <div className="field-address">
           <Field label="地址" error={errorOf("host")}>
             {(control) => (
               <input
                 {...control}
                 name="host"
                 className="input"
+                data-autofocus
+                placeholder="代理服务器地址"
                 autoComplete="off"
                 spellCheck={false}
                 value={form.host}
@@ -156,6 +195,27 @@ export function ProxyDialog({ proxy, onClose }: { proxy: Proxy | null; onClose: 
             清除已保存的密码
           </label>
         ) : null}
+        <Field label="名称" hint="留空则使用地址和端口。">
+          {(control) => (
+            <input
+              {...control}
+              name="name"
+              className="input"
+              autoComplete="off"
+              value={form.name}
+              onChange={(event) => change({ name: event.target.value })}
+            />
+          )}
+        </Field>
+        <div ref={body} role="status" className="proxy-test">
+          {test?.status === "ok" ? (
+            <span className="text-ok">
+              可用：{countryName(test.result.country)} · {test.result.ip} · {test.result.latency_ms} 毫秒
+            </span>
+          ) : test?.status === "failed" ? (
+            <span className="text-danger">{test.message}</span>
+          ) : null}
+        </div>
       </DialogForm>
     </Dialog>
   );

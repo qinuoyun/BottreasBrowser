@@ -2,7 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 import { open } from "./helpers";
 
-const PAGES = ["#/", "#/proxies", "#/trash", "#/settings"];
+const PAGES = ["#/", "#/proxies", "#/groups", "#/trash", "#/settings"];
 
 for (const colorScheme of ["light", "dark"] as const) {
   for (const width of [1180, 760, 420]) {
@@ -15,7 +15,7 @@ for (const colorScheme of ["light", "dark"] as const) {
         await open(page, hash);
         await expect(page.locator("html")).toHaveAttribute("data-theme", colorScheme);
         const overflow = await page.evaluate(() =>
-          [...document.querySelectorAll("body, .main, .card, .table__row, .topbar")]
+          [...document.querySelectorAll("body, .main, .card, .table-scroll, .table__row, .filters, .tablefoot, .sidebar nav, .summary, .topbar")]
             .filter((element) => element.scrollWidth > element.clientWidth + 1)
             .map((element) => element.className),
         );
@@ -31,7 +31,7 @@ for (const colorScheme of ["light", "dark"] as const) {
     await page.setViewportSize({ width: 420, height: 700 });
     for (const [hash, button] of [
       ["#/", "新建环境"],
-      ["#/", "管理分组"],
+      ["#/groups", "新建分组"],
       ["#/proxies", "添加代理"],
       ["#/proxies", "批量导入"],
     ] as const) {
@@ -52,7 +52,7 @@ test("界面不宣称防关联，也不请求外部地址", async ({ page }) => 
   });
   for (const hash of PAGES) {
     await open(page, hash);
-    await expect(page.locator("body")).not.toContainText(/关联|指纹|防检测/);
+    await expect(page.locator("body")).not.toContainText(/关联|指纹|防检测|封禁|MoreLogin/i);
   }
   expect(external).toEqual([]);
 });

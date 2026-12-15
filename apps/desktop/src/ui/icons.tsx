@@ -14,6 +14,19 @@ const PATHS = {
       <path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18" />
     </>
   ),
+  groups: (
+    <>
+      <rect x="3" y="3" width="12" height="12" rx="3" />
+      <path d="M19 9a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2" />
+    </>
+  ),
+  theme: <path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z" />,
+  refresh: <path d="M20 11a8 8 0 0 0-14.5-4L4 9M4 4v5h5M4 13a8 8 0 0 0 14.5 4l1.5-2M20 20v-5h-5" />,
+  filter: <path d="M4 5h16l-6 7.5V19l-4-2v-4.5z" />,
+  play: <path d="M8 5.5v13l10-6.5z" />,
+  stop: <rect x="7" y="7" width="10" height="10" rx="1.5" />,
+  back: <path d="m14.5 6-6 6 6 6" />,
+  forward: <path d="m9.5 6 6 6-6 6" />,
   trash: <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5" />,
   settings: (
     <>

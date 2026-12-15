@@ -19,3 +19,10 @@ export async function simulate(page: Page, action: (panel: Locator) => Promise<u
   await panel.getByRole("button", { name: "关闭" }).click();
   await expect(panel).toBeHidden();
 }
+
+/** 展开筛选条件。已经展开时直接返回。 */
+export async function filters(page: Page): Promise<Locator> {
+  const button = page.getByRole("button", { name: /^筛选/ });
+  if ((await button.getAttribute("aria-expanded")) === "false") await button.click();
+  return page.getByRole("group", { name: "筛选条件" });
+}
