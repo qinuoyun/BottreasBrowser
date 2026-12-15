@@ -1,0 +1,468 @@
+import {
+  BackendError,
+  type ApiStatus,
+  type Backend,
+  type BackendEvent,
+  type CheckResult,
+  type EnvInput,
+  type EnvView,
+  type Group,
+  type KernelStatus,
+  type Proxy,
+  type ProxyError,
+  type ProxyInput,
+  type RunState,
+} from "./types";
+import { checkEnvInput, checkProxyInput, isHttpUrl } from "./validate";
+
+/**
+ * 不连接主控时使用的后端：数据只在内存里，刷新页面就恢复原样。
+ * 状态变化、校验和错误代码照着 crates/core 的 manager.rs 写，方便提前发现界面问题。
+ */
+
+type EnvRecord = Omit<EnvView, "state" | "proxy_error" | "restart_required">;
+
+export interface MemoryData {
+  environments: EnvRecord[];
+  groups: Group[];
+  proxies: Proxy[];
+  /** 一开始就处于运行或异常退出状态的环境。 */
+  states?: Record<string, "running" | "crashed">;
+}
+
+export type EnvFault = "locked" | "timeout";
+
+/** 演示面板和测试用的故障开关。 */
+export interface Simulator {
+  crash(id: string): void;
+  /** 影响之后的检测和启动；正在用它的环境立即显示代理异常。null 表示恢复。 */
+  proxyFault(id: string, fault: ProxyError | null): void;
+  proxyFaultOf(id: string): ProxyError | null;
+  /** 让下一次启动失败。 */
+  environmentFault(id: string, fault: EnvFault): void;
+  kernel(state: "ready" | "missing" | "corrupt"): void;
+  keychainDenied(denied: boolean): void;
+  portBusy(busy: boolean): void;
+  diskFull(full: boolean): void;
+  hasPassword(proxyId: string): boolean;
+}
+
+export interface MemoryBackend extends Backend {
+  readonly kind: "memory";
+  readonly simulate: Simulator;
+}
+
+interface Live {
+  proxyId: string | null;
+  proxyVersion: number | null;
+  proxyError: ProxyError | null;
+}
+
+interface Slot {
+  state: RunState;
+  live: Live | null;
+}
+
+const VERSION = "160.0.8195.20";
+const NEXT_VERSION = "160.0.8195.34";
+const DEFAULT_CHECK_URL = "https://ipinfo.io/json";
+const KERNEL_SIZE = 186 * 1024 * 1024;
+
+const conflict = (message: string) => new BackendError("conflict", message);
+const notFound = (what: string) => new BackendError("not_found", `找不到${what}`);
+
+function proxyFailure(error: ProxyError): BackendError {
+  switch (error.kind) {
+    case "auth":
+      return new BackendError("proxy_auth", "代理用户名或密码不正确");
+    case "connect":
+      return new BackendError("proxy_connect", `连接不上代理：${error.detail}`);
+    case "timeout":
+      return new BackendError("proxy_timeout", "连接代理超时");
+    case "refused":
+      return new BackendError("proxy_refused", `代理拒绝了请求：${error.detail}`);
+  }
+}
+
+function validate(problem: { message: string } | null): void {
+  if (problem) throw new BackendError("invalid", problem.message);
+}
+
+/** 同一个代理每次得到同一个出口。地址取自文档专用网段。 */
+function fakeExit(proxy: Proxy): { ip: string; country: string } {
+  let hash = 0;
+  for (const char of proxy.host + proxy.port) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+  const countries = ["US", "DE", "JP", "GB", "SG"];
+  return {
+    ip: `203.0.113.${(hash % 250) + 1}`,
+    country: countries[hash % countries.length] ?? "US",
+  };
+}
+
+const newToken = () => (crypto.randomUUID() + crypto.randomUUID()).replaceAll("-", "");
+
+export function createMemoryBackend({
+  data = { environments: [], groups: [], proxies: [] },
+  timeScale = 1,
+}: { data?: MemoryData; timeScale?: number } = {}): MemoryBackend {
+  const initial = structuredClone(data);
+  const envs = new Map(initial.environments.map((env) => [env.id, env]));
+  const groups = new Map(initial.groups.map((group) => [group.id, group]));
+  const proxies = new Map(initial.proxies.map((proxy) => [proxy.id, proxy]));
+  const passwords = new Map<string, string>();
+  const slots = new Map<string, Slot>();
+  const proxyFaults = new Map<string, ProxyError>();
+  const envFaults = new Map<string, EnvFault>();
+  const listeners = new Set<(event: BackendEvent) => void>();
+
+  let kernel: KernelStatus = { state: "ready", version: VERSION, latest: null, progress: null };
+  let api: ApiStatus = { enabled: false, port: 17890, error: null };
+  let token = newToken();
+  let checkUrl = DEFAULT_CHECK_URL;
+  let keychainDenied = false;
+  let portBusy = false;
+  let diskFull = false;
+
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms * timeScale));
+  const jitter = (ms: number) => ms * (0.7 + Math.random() * 0.6);
+  const emit = (event: BackendEvent) => listeners.forEach((listener) => listener(event));
+  const stateOf = (id: string): RunState => slots.get(id)?.state ?? "stopped";
+
+  function setSlot(id: string, state: RunState, live: Live | null) {
+    slots.set(id, { state, live });
+    emit({ type: "environment", id });
+  }
+
+  function setKernel(next: KernelStatus) {
+    kernel = next;
+    emit({ type: "kernel", status: { ...kernel } });
+    return { ...kernel };
+  }
+
+  function envOf(id: string): EnvRecord {
+    const env = envs.get(id);
+    if (!env) throw notFound("环境");
+    return env;
+  }
+
+  function proxyOf(id: string): Proxy {
+    const proxy = proxies.get(id);
+    if (!proxy) throw notFound("代理");
+    return proxy;
+  }
+
+  function view(env: EnvRecord): EnvView {
+    const live = slots.get(env.id)?.live ?? null;
+    const version = env.proxy_id === null ? null : proxyOf(env.proxy_id).updated_at;
+    return structuredClone({
+      ...env,
+      state: stateOf(env.id),
+      proxy_error: live?.proxyError ?? null,
+      restart_required:
+        live !== null && (live.proxyId !== env.proxy_id || live.proxyVersion !== version),
+    });
+  }
+
+  /** 只取约定的字段，和 Rust 那边的 deny_unknown_fields 对应。 */
+  function envFields(input: EnvInput): EnvInput {
+    validate(checkEnvInput(input));
+    if (input.proxy_id !== null) proxyOf(input.proxy_id);
+    if (input.group_id !== null && !groups.has(input.group_id)) throw notFound("分组");
+    return {
+      name: input.name,
+      color: input.color,
+      group_id: input.group_id,
+      note: input.note,
+      proxy_id: input.proxy_id,
+      start_url: input.start_url,
+      tags: [...new Set(input.tags.map((tag) => tag.trim()).filter(Boolean))].sort(),
+    };
+  }
+
+  function requireStopped(id: string) {
+    const state = stateOf(id);
+    if (state !== "stopped" && state !== "crashed") throw conflict("环境正在运行，请先停止");
+  }
+
+  function savePassword(id: string, { password }: ProxyInput) {
+    if (password === undefined || password === null) return;
+    if (keychainDenied) throw new BackendError("secret", "无法访问系统钥匙串：用户拒绝了访问");
+    if (password === "") passwords.delete(id);
+    else passwords.set(id, password);
+  }
+
+  const proxyFields = ({ name, scheme, host, port, username }: ProxyInput) => ({
+    name,
+    scheme,
+    host,
+    port,
+    username,
+  });
+
+  const liveOf = (env: EnvRecord): Live => ({
+    proxyId: env.proxy_id,
+    proxyVersion: env.proxy_id === null ? null : proxyOf(env.proxy_id).updated_at,
+    proxyError: null,
+  });
+
+  for (const [id, state] of Object.entries(initial.states ?? {})) {
+    slots.set(id, { state, live: state === "running" ? liveOf(envOf(id)) : null });
+  }
+
+  async function checkExit(id: string): Promise<CheckResult> {
+    const proxy = proxyOf(id);
+    const latency = Math.round(jitter(380));
+    await sleep(latency);
+    const fault = proxyFaults.get(id);
+    const exit = fault ? null : fakeExit(proxy);
+    const current = proxies.get(id);
+    if (current) {
+      proxies.set(id, {
+        ...current,
+        last_check_at: Date.now(),
+        last_exit_ip: exit?.ip ?? null,
+        last_exit_country: exit?.country ?? null,
+      });
+    }
+    if (fault) throw proxyFailure(fault);
+    return { ...fakeExit(proxy), latency_ms: latency };
+  }
+
+  async function launch(id: string): Promise<Live> {
+    if (kernel.state === "missing") {
+      throw new BackendError("kernel_missing", "浏览器内核还没有安装，请先下载");
+    }
+    if (kernel.state === "corrupt") {
+      throw new BackendError("kernel_corrupt", "浏览器内核校验失败，请重新下载");
+    }
+    const fault = envFaults.get(id);
+    envFaults.delete(id);
+    if (fault === "locked") throw conflict("环境数据正被另一个进程（4821）使用");
+
+    const env = envOf(id);
+    const live = liveOf(env);
+    if (env.proxy_id !== null) await checkExit(env.proxy_id);
+    await sleep(jitter(1100));
+    if (fault === "timeout") throw new BackendError("browser", "浏览器 30 秒内没有就绪");
+
+    const major = Number.parseInt(kernel.version ?? VERSION, 10);
+    envs.set(id, { ...envOf(id), last_started_at: Date.now(), kernel_major: major });
+    return live;
+  }
+
+  const backend: Omit<MemoryBackend, "kind" | "simulate" | "subscribe"> = {
+    environments: async (deleted) =>
+      [...envs.values()]
+        .filter((env) => (env.deleted_at !== null) === deleted)
+        .sort((a, b) => a.created_at - b.created_at)
+        .map(view),
+
+    createEnvironment: async (input) => {
+      const env: EnvRecord = {
+        ...envFields(input),
+        id: crypto.randomUUID(),
+        kernel_major: null,
+        created_at: Date.now(),
+        last_started_at: null,
+        deleted_at: null,
+      };
+      envs.set(env.id, env);
+      return view(env);
+    },
+
+    updateEnvironment: async (id, input) => {
+      const env = { ...envOf(id), ...envFields(input) };
+      envs.set(id, env);
+      return view(env);
+    },
+
+    startEnvironment: async (id) => {
+      if (envOf(id).deleted_at !== null) throw conflict("环境在回收站里，请先恢复");
+      const state = stateOf(id);
+      if (state === "running") return;
+      if (state === "starting") throw conflict("环境正在启动");
+      if (state === "stopping") throw conflict("环境正在停止");
+      setSlot(id, "starting", null);
+      try {
+        setSlot(id, "running", await launch(id));
+      } catch (error) {
+        setSlot(id, "stopped", null);
+        throw error;
+      }
+    },
+
+    stopEnvironment: async (id) => {
+      envOf(id);
+      const slot = slots.get(id);
+      if (slot?.state === "starting") throw conflict("环境正在启动，请稍后再停止");
+      if (!slot?.live || slot.state === "stopping") return;
+      setSlot(id, "stopping", slot.live);
+      await sleep(jitter(700));
+      if (stateOf(id) === "stopping") setSlot(id, "stopped", null);
+    },
+
+    trashEnvironment: async (id) => {
+      const env = envOf(id);
+      requireStopped(id);
+      envs.set(id, { ...env, deleted_at: Date.now() });
+    },
+
+    restoreEnvironment: async (id) => {
+      envs.set(id, { ...envOf(id), deleted_at: null });
+    },
+
+    purgeEnvironment: async (id) => {
+      requireStopped(id);
+      if (envOf(id).deleted_at === null) throw conflict("请先把环境移入回收站");
+      envs.delete(id);
+      slots.delete(id);
+    },
+
+    groups: async () => structuredClone([...groups.values()].sort((a, b) => a.sort - b.sort)),
+
+    createGroup: async (name) => {
+      if (!name.trim()) throw new BackendError("invalid", "分组名称不能为空");
+      const sort = Math.max(0, ...[...groups.values()].map((group) => group.sort)) + 1;
+      const group = { id: crypto.randomUUID(), name, sort };
+      groups.set(group.id, group);
+      return { ...group };
+    },
+
+    deleteGroup: async (id) => {
+      if (!groups.delete(id)) throw notFound("分组");
+      for (const env of envs.values()) {
+        if (env.group_id === id) envs.set(env.id, { ...env, group_id: null });
+      }
+    },
+
+    proxies: async () =>
+      structuredClone([...proxies.values()].sort((a, b) => a.name.localeCompare(b.name, "zh"))),
+
+    createProxy: async (input) => {
+      validate(checkProxyInput(input));
+      const proxy: Proxy = {
+        ...proxyFields(input),
+        id: crypto.randomUUID(),
+        updated_at: Date.now(),
+        last_check_at: null,
+        last_exit_ip: null,
+        last_exit_country: null,
+      };
+      savePassword(proxy.id, input);
+      proxies.set(proxy.id, proxy);
+      return { ...proxy };
+    },
+
+    updateProxy: async (id, input) => {
+      validate(checkProxyInput(input));
+      const current = proxyOf(id);
+      savePassword(id, input);
+      const proxy = {
+        ...current,
+        ...proxyFields(input),
+        updated_at: Math.max(current.updated_at + 1, Date.now()),
+      };
+      proxies.set(id, proxy);
+      return { ...proxy };
+    },
+
+    deleteProxy: async (id) => {
+      const used = [...envs.values()].filter((env) => env.proxy_id === id).length;
+      if (used > 0) throw conflict(`还有 ${used} 个环境在使用这个代理（含回收站）`);
+      if (!proxies.delete(id)) throw notFound("代理");
+      passwords.delete(id);
+      proxyFaults.delete(id);
+    },
+
+    checkProxy: (id) => checkExit(id),
+
+    settings: async () => ({
+      check_url: checkUrl,
+      default_check_url: DEFAULT_CHECK_URL,
+      log_dir: "~/Library/Application Support/com.bottreas.browser/logs",
+    }),
+
+    setCheckUrl: async (url) => {
+      if (url !== null && !isHttpUrl(url)) {
+        throw new BackendError("invalid", "检测服务地址只支持 http 和 https");
+      }
+      checkUrl = url ?? DEFAULT_CHECK_URL;
+      return backend.settings();
+    },
+
+    apiStatus: async () => ({ ...api }),
+
+    configureApi: async (enabled, port) => {
+      if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+        throw new BackendError("invalid", "端口应为 1024 到 65535");
+      }
+      if (enabled && portBusy) {
+        throw new BackendError("port_in_use", `端口 ${port} 已被其他程序占用`);
+      }
+      api = { enabled, port, error: null };
+      return { ...api };
+    },
+
+    apiToken: async () => token,
+
+    rotateApiToken: async () => {
+      if (keychainDenied) throw new BackendError("secret", "无法访问系统钥匙串：用户拒绝了访问");
+      token = newToken();
+      return token;
+    },
+
+    kernelStatus: async () => ({ ...kernel }),
+
+    checkKernelUpdate: async () => {
+      await sleep(600);
+      return setKernel({ ...kernel, latest: kernel.version === NEXT_VERSION ? null : NEXT_VERSION });
+    },
+
+    installKernel: async () => {
+      if (kernel.progress) throw conflict("内核正在安装");
+      if (diskFull) throw new BackendError("disk_full", "磁盘空间不足，安装内核需要 1.2 GB");
+      const version = kernel.latest ?? kernel.version ?? VERSION;
+      const total = KERNEL_SIZE;
+      for (let step = 0; step <= 10; step++) {
+        const progress = { received: (total / 10) * step, total };
+        setKernel({ ...kernel, progress });
+        await sleep(220);
+      }
+      return setKernel({ state: "ready", version, latest: null, progress: null });
+    },
+
+    openLogDir: async () => {},
+  };
+
+  return {
+    ...backend,
+    kind: "memory",
+    subscribe: async (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    simulate: {
+      crash: (id) => {
+        if (slots.get(id)?.live) setSlot(id, "crashed", null);
+      },
+      proxyFault: (id, fault) => {
+        if (fault) proxyFaults.set(id, fault);
+        else proxyFaults.delete(id);
+        // 和真实情况一样不发事件，界面靠定时重读发现。
+        for (const { live } of slots.values()) {
+          if (live?.proxyId === id) live.proxyError = fault;
+        }
+      },
+      proxyFaultOf: (id) => proxyFaults.get(id) ?? null,
+      environmentFault: (id, fault) => envFaults.set(id, fault),
+      kernel: (state) => {
+        const version = state === "missing" ? null : VERSION;
+        setKernel({ state, version, latest: null, progress: null });
+      },
+      keychainDenied: (denied) => (keychainDenied = denied),
+      portBusy: (busy) => (portBusy = busy),
+      diskFull: (full) => (diskFull = full),
+      hasPassword: (id) => passwords.has(id),
+    },
+  };
+}
