@@ -1,0 +1,31 @@
+[workspace]
+resolver = "3"
+members = ["crates/core"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[workspace.dependencies]
+bottreas-core = { path = "crates/core" }
+axum = { version = "0.8", features = ["ws"] }
+base64 = "0.22"
+command-fds = "0.3"
+futures-util = "0.3"
+keyring = { version = "3", features = ["apple-native", "windows-native"] }
+nix = { version = "0.30", features = ["signal"] }
+rcgen = "0.13"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "socks"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+subtle = "2"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12"] }
+tokio-tungstenite = "0.26"
+uuid = { version = "1", features = ["v4"] }
+webpki-roots = "1"
