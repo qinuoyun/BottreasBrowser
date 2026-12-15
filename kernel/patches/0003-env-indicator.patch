@@ -1,0 +1,192 @@
+标题: 工具栏环境标识
+目的: 按 --bottreas-env-name 和 --bottreas-env-color（#RRGGBB）在工具栏显示环境名称与颜色，
+  避免把不同账号的窗口弄混。没有名称时不显示；颜色缺失或格式不对时用灰色。
+影响文件:
+  chrome/browser/ui/views/toolbar/BUILD.gn
+  chrome/browser/ui/views/toolbar/bottreas_env_indicator.cc
+  chrome/browser/ui/views/toolbar/bottreas_env_indicator.h
+  chrome/browser/ui/views/toolbar/toolbar_view.cc
+验证: 能应用到 160.0.8195.20 的源码。未编译。
+
+diff --git a/chrome/browser/ui/views/toolbar/BUILD.gn b/chrome/browser/ui/views/toolbar/BUILD.gn
+index babf845b412e..a1823825173e 100644
+--- a/chrome/browser/ui/views/toolbar/BUILD.gn
++++ b/chrome/browser/ui/views/toolbar/BUILD.gn
+@@ -13,6 +13,7 @@ source_set("toolbar") {
+     "app_menu.h",
+     "avatar_toolbar_button_interface.h",
+     "back_forward_button.h",
++    "bottreas_env_indicator.h",
+     "browser_app_menu_button.h",
+     "chrome_labs/chrome_labs_bubble_view.h",
+     "chrome_labs/chrome_labs_coordinator.h",
+@@ -173,6 +174,7 @@ source_set("impl") {
+     "app_menu.cc",
+     "avatar_toolbar_button_interface.cc",
+     "back_forward_button.cc",
++    "bottreas_env_indicator.cc",
+     "browser_app_menu_button.cc",
+     "chrome_labs/chrome_labs_bubble_view.cc",
+     "chrome_labs/chrome_labs_coordinator.cc",
+diff --git a/chrome/browser/ui/views/toolbar/bottreas_env_indicator.cc b/chrome/browser/ui/views/toolbar/bottreas_env_indicator.cc
+new file mode 100644
+index 000000000000..f76d5c8aa972
+--- /dev/null
++++ b/chrome/browser/ui/views/toolbar/bottreas_env_indicator.cc
+@@ -0,0 +1,81 @@
++// Copyright 2026 Bottreas
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/toolbar/bottreas_env_indicator.h"
++
++#include <algorithm>
++#include <cstdint>
++#include <string>
++
++#include "base/command_line.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_util.h"
++#include "base/strings/utf_string_conversions.h"
++#include "ui/base/metadata/metadata_impl_macros.h"
++#include "ui/gfx/color_utils.h"
++#include "ui/gfx/geometry/insets.h"
++#include "ui/gfx/text_constants.h"
++#include "ui/views/background.h"
++#include "ui/views/border.h"
++
++namespace {
++
++// Used when the color is missing or malformed: the name matters more.
++constexpr SkColor kFallbackColor = SkColorSetRGB(0x5F, 0x63, 0x68);
++
++constexpr int kMaxWidth = 160;
++constexpr float kCornerRadius = 8;
++constexpr gfx::Insets kPadding = gfx::Insets::VH(3, 8);
++
++}  // namespace
++
++std::optional<SkColor> ParseBottreasEnvColor(std::string_view text) {
++  if (text.size() != 7 || text.front() != '#') {
++    return std::nullopt;
++  }
++  const std::string_view digits = text.substr(1);
++  uint32_t rgb = 0;
++  // HexStringToUInt() alone would also accept a sign or a "0x" prefix.
++  if (!std::ranges::all_of(digits, base::IsHexDigit<char>) ||
++      !base::HexStringToUInt(digits, &rgb)) {
++    return std::nullopt;
++  }
++  return SkColorSetA(static_cast<SkColor>(rgb), SK_AlphaOPAQUE);
++}
++
++// static
++std::unique_ptr<BottreasEnvIndicator> BottreasEnvIndicator::MaybeCreate() {
++  const base::CommandLine& command_line =
++      *base::CommandLine::ForCurrentProcess();
++  const std::u16string name = base::CollapseWhitespace(
++      base::UTF8ToUTF16(
++          command_line.GetSwitchValueUTF8(switches::kBottreasEnvName)),
++      /*trim_sequences_with_line_breaks=*/false);
++  if (name.empty()) {
++    return nullptr;
++  }
++  return std::make_unique<BottreasEnvIndicator>(
++      name, ParseBottreasEnvColor(command_line.GetSwitchValueUTF8(
++                                      switches::kBottreasEnvColor))
++                .value_or(kFallbackColor));
++}
++
++BottreasEnvIndicator::BottreasEnvIndicator(std::u16string_view name,
++                                           SkColor color)
++    : views::Label(name) {
++  // The environment's color is the user's choice and does not follow the theme.
++  SetAutoColorReadabilityEnabled(false);
++  SetSubpixelRenderingEnabled(false);
++  SetBackground(views::CreateRoundedRectBackground(color, kCornerRadius));
++  SetEnabledColor(color_utils::GetColorWithMaxContrast(color));
++  SetBorder(views::CreateEmptyBorder(kPadding));
++  SetElideBehavior(gfx::ELIDE_TAIL);
++  SetMaximumWidthSingleLine(kMaxWidth);
++  SetCustomTooltipText(name);
++}
++
++BottreasEnvIndicator::~BottreasEnvIndicator() = default;
++
++BEGIN_METADATA(BottreasEnvIndicator)
++END_METADATA
+diff --git a/chrome/browser/ui/views/toolbar/bottreas_env_indicator.h b/chrome/browser/ui/views/toolbar/bottreas_env_indicator.h
+new file mode 100644
+index 000000000000..fbcb82454478
+--- /dev/null
++++ b/chrome/browser/ui/views/toolbar/bottreas_env_indicator.h
+@@ -0,0 +1,46 @@
++// Copyright 2026 Bottreas
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_TOOLBAR_BOTTREAS_ENV_INDICATOR_H_
++#define CHROME_BROWSER_UI_VIEWS_TOOLBAR_BOTTREAS_ENV_INDICATOR_H_
++
++#include <memory>
++#include <optional>
++#include <string_view>
++
++#include "third_party/skia/include/core/SkColor.h"
++#include "ui/base/metadata/metadata_header_macros.h"
++#include "ui/views/controls/label.h"
++
++namespace switches {
++
++// The name of the Bottreas environment this browser process belongs to, UTF-8.
++inline constexpr char kBottreasEnvName[] = "bottreas-env-name";
++
++// The color of that environment, as "#RRGGBB".
++inline constexpr char kBottreasEnvColor[] = "bottreas-env-color";
++
++}  // namespace switches
++
++// Parses "#RRGGBB" into an opaque color. Returns nullopt for anything else.
++std::optional<SkColor> ParseBottreasEnvColor(std::string_view text);
++
++// A label in the toolbar that shows which Bottreas environment the window
++// belongs to: the environment's name on its color. It is set once from the
++// command line and never hides, so that windows of different accounts are not
++// mistaken for each other.
++class BottreasEnvIndicator : public views::Label {
++  METADATA_HEADER(BottreasEnvIndicator, views::Label)
++
++ public:
++  // Returns null if the command line names no environment.
++  static std::unique_ptr<BottreasEnvIndicator> MaybeCreate();
++
++  BottreasEnvIndicator(std::u16string_view name, SkColor color);
++  BottreasEnvIndicator(const BottreasEnvIndicator&) = delete;
++  BottreasEnvIndicator& operator=(const BottreasEnvIndicator&) = delete;
++  ~BottreasEnvIndicator() override;
++};
++
++#endif  // CHROME_BROWSER_UI_VIEWS_TOOLBAR_BOTTREAS_ENV_INDICATOR_H_
+diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.cc b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+index 6c8c3d3fb1d2..b375708e7557 100644
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+@@ -98,6 +98,7 @@
+ #include "chrome/browser/ui/views/toolbar/app_menu_control.h"
+ #include "chrome/browser/ui/views/toolbar/avatar_toolbar_button_interface.h"
+ #include "chrome/browser/ui/views/toolbar/back_forward_button.h"
++#include "chrome/browser/ui/views/toolbar/bottreas_env_indicator.h"
+ #include "chrome/browser/ui/views/toolbar/browser_app_menu_button.h"
+ #include "chrome/browser/ui/views/toolbar/chrome_labs/chrome_labs_coordinator.h"
+ #include "chrome/browser/ui/views/toolbar/home_button.h"
+@@ -617,6 +618,10 @@ void ToolbarView::Init() {
+     overflow_button_->SetVisible(false);
+   }
+ 
++  if (auto env_indicator = BottreasEnvIndicator::MaybeCreate()) {
++    AddChildView(std::move(env_indicator));
++  }
++
+   // WebUI app menu button handles these internally, so no need to set these
+   // properties here, and the control is added as part of the WebUI toolbar.
+   if (!features::IsWebUIAppMenuButtonEnabled()) {
