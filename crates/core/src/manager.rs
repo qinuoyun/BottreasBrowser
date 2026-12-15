@@ -158,7 +158,7 @@ impl Manager {
         })
     }
 
-    fn proxy_version(&self, env: &Environment) -> Result<ProxyVersion> {
+    pub(crate) fn proxy_version(&self, env: &Environment) -> Result<ProxyVersion> {
         let Some(id) = &env.input.proxy_id else { return Ok(None) };
         Ok(Some((id.clone(), self.store.proxy(id)?.updated_at)))
     }
@@ -243,8 +243,9 @@ impl Manager {
     }
 
     pub async fn check_proxy(&self, id: &str) -> Result<CheckResult> {
-        let forwarder = self.forward_saved(&self.store.proxy(id)?).await?;
-        self.check_exit(id, &forwarder).await
+        let proxy = self.store.proxy(id)?;
+        let forwarder = self.forward_saved(&proxy).await?;
+        self.check_exit(&proxy, &forwarder).await
     }
 
     /// 检测还没保存的填写内容，不写入任何记录。
@@ -280,14 +281,25 @@ impl Manager {
         forward(&proxy.input, self.secrets.get(&proxy_key(&proxy.id))?).await
     }
 
-    async fn check_exit(&self, id: &str, forwarder: &Forwarder) -> Result<CheckResult> {
+    /// `proxy` 是建立转发器时读到的那份。之后改过或删掉了，结果就不属于现在的代理，不写入。
+    pub(crate) async fn check_exit(
+        &self,
+        proxy: &Proxy,
+        forwarder: &Forwarder,
+    ) -> Result<CheckResult> {
         let result = check(forwarder, &self.check_url()?).await;
-        let found = result.as_ref().ok();
-        self.store.record_check(
-            id,
-            found.map(|r| r.ip.as_str()),
-            found.and_then(|r| r.country.as_deref()),
-        )?;
+        let current = match self.store.proxy(&proxy.id) {
+            Err(Error::NotFound(_)) => return result,
+            current => current?,
+        };
+        if current.updated_at == proxy.updated_at {
+            let found = result.as_ref().ok();
+            self.store.record_check(
+                &proxy.id,
+                found.map(|r| r.ip.as_str()),
+                found.and_then(|r| r.country.as_deref()),
+            )?;
+        }
         result
     }
 
@@ -348,7 +360,7 @@ impl Manager {
                 let forwarder = self.forward_saved(proxy).await?;
                 // 检测可能要等十几秒，退出应用时不等它。
                 tokio::select! {
-                    checked = self.check_exit(&proxy.id, &forwarder) => checked?,
+                    checked = self.check_exit(proxy, &forwarder) => checked?,
                     _ = cancel.notified() => {
                         return Err(Error::Conflict("启动已取消".into()));
                     }
@@ -494,7 +506,7 @@ impl Manager {
         self.slots().get(id)?.live.as_ref().map(|live| live.cdp.clone())
     }
 
-    fn changed(&self, id: &str) {
+    pub(crate) fn changed(&self, id: &str) {
         let _ = self.changes.send(id.into());
     }
 

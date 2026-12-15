@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>环境首页</title>
+    <style nonce="{{nonce}}">
+      :root {
+        color-scheme: light dark;
+        --text: light-dark(#1d1d1f, #f5f5f7);
+        --muted: light-dark(#5f5f64, #a5a5ab);
+        --line: light-dark(#dcdce0, #3a3a3d);
+        --page: light-dark(#f5f6f8, #161617);
+        --card: light-dark(#fff, #262628);
+        --danger: light-dark(#b42318, #ff9a90);
+        --warn: light-dark(#8a4b00, #ffc46b);
+        --accent: light-dark(#b84408, #ffa163);
+      }
+      * { box-sizing: border-box; }
+      [hidden] { display: none !important; }
+      body {
+        margin: 0;
+        padding: 40px 20px;
+        background: var(--page);
+        color: var(--text);
+        font: 15px/1.6 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+      }
+      main {
+        max-width: 620px;
+        margin: 0 auto;
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        background: var(--card);
+      }
+      header { display: flex; align-items: center; gap: 10px; padding: 16px 24px; }
+      h1 { min-width: 0; margin: 0; font-size: 17px; overflow-wrap: anywhere; }
+      #color { flex: none; width: 14px; height: 14px; border-radius: 4px; }
+      section { padding: 28px 24px; border-block: 1px solid var(--line); text-align: center; }
+      #ip { font-size: 32px; font-weight: 700; line-height: 1.4; overflow-wrap: anywhere; }
+      .muted, dt { color: var(--muted); }
+      .danger { color: var(--danger); }
+      .warn { margin: 0; padding: 12px 24px 0; color: var(--warn); }
+      button {
+        min-height: 36px;
+        margin-top: 14px;
+        padding: 0 16px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: none;
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
+      }
+      button:disabled { opacity: 0.5; cursor: default; }
+      button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+      dl { display: grid; grid-template-columns: 80px minmax(0, 1fr); gap: 10px 16px; margin: 0; padding: 18px 24px 22px; }
+      dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <span id="color"></span>
+        <h1 id="name"></h1>
+      </header>
+      <section aria-label="出口">
+        <div class="muted">出口 IP</div>
+        <div id="result" role="status">
+          <div id="ip"></div>
+          <div id="detail"></div>
+        </div>
+        <button id="check" type="button" disabled>重新检测</button>
+      </section>
+      <p id="restart" class="warn" hidden>代理已改，需重启生效</p>
+      <dl id="info"></dl>
+    </main>
+    <script nonce="{{nonce}}">
+      const $ = (id) => document.getElementById(id);
+      const regions = new Intl.DisplayNames("zh-CN", { type: "region" });
+      let data;
+
+      function country(code) {
+        if (!code) return "未知地区";
+        try {
+          return regions.of(code);
+        } catch {
+          return code;
+        }
+      }
+
+      function show(check) {
+        $("check").disabled = check === null;
+        $("ip").textContent = check?.ip ?? "";
+        $("detail").className = check?.error ? "danger" : "muted";
+        if (check === null) $("detail").textContent = "检测中…";
+        else if (check.error) $("detail").textContent = check.error.message;
+        else {
+          const time = new Date(check.at).toLocaleTimeString("zh-CN");
+          $("detail").textContent = `${country(check.country)} · ${check.latency_ms} 毫秒 · ${time} 检测`;
+        }
+      }
+
+      function row(label, value) {
+        if (!value) return;
+        const dt = document.createElement("dt");
+        const dd = document.createElement("dd");
+        dt.textContent = label;
+        dd.textContent = value;
+        $("info").append(dt, dd);
+      }
+
+      // 直连环境在浏览器里检测：用户开着系统代理时，只有这样测到的才是真实出口。
+      async function checkHere(url) {
+        const started = performance.now();
+        const failed = (message) => ({ error: { message } });
+        let response;
+        try {
+          response = await fetch(url, {
+            credentials: "omit",
+            referrerPolicy: "no-referrer",
+            cache: "no-store",
+            signal: AbortSignal.timeout(20_000),
+          });
+        } catch (error) {
+          if (error.name === "TimeoutError") return failed("检测超时");
+          return failed("检测失败：连不上检测服务，或它不允许网页读取");
+        }
+        const answer = response.ok ? await response.json().catch(() => null) : null;
+        if (typeof answer?.ip !== "string") return failed("检测服务没有返回可用的结果");
+        const latency_ms = Math.round(performance.now() - started);
+        return { ip: answer.ip, country: answer.country, latency_ms, at: Date.now() };
+      }
+
+      async function check() {
+        show(null);
+        try {
+          if (data.check_url) show(await checkHere(data.check_url));
+          else show(await (await fetch("check", { method: "POST" })).json());
+        } catch {
+          show({ error: { message: "环境没有在运行" } });
+        }
+      }
+
+      async function load() {
+        data = await (await fetch("data")).json();
+        document.title = data.name;
+        $("name").textContent = data.name;
+        if (/^#[0-9a-f]{6}$/i.test(data.color)) $("color").style.backgroundColor = data.color;
+        $("restart").hidden = !data.restart_required;
+        row("网络", data.proxy ? `代理 · ${data.proxy.name}` : "直连 · 使用本机网络");
+        row("分组", data.group);
+        row("标签", data.tags.join("、"));
+        row("备注", data.note);
+        row("内核版本", data.kernel);
+        if (data.check) show(data.check);
+        else await check();
+      }
+
+      $("check").addEventListener("click", check);
+      load().catch(() => show({ error: { message: "读不到环境信息，请重启环境" } }));
+    </script>
+  </body>
+</html>

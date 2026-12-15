@@ -2,6 +2,7 @@ pub mod cdp;
 pub mod check;
 mod error;
 pub mod forwarder;
+pub mod home;
 pub mod manager;
 pub mod model;
 pub mod process;
