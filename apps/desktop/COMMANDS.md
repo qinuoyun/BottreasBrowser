@@ -151,7 +151,7 @@ interface KernelStatus {
 
 - **批量启动**：并发限制在界面里，最多 3 个同时启动，单个启动也排进同一个队列。它管不到通过 HTTP API 发起的启动。
 - **关闭主窗口**：收到托盘，不销毁网页，否则正在排队的批量启动会丢失。
-- **退出**：有环境在运行时用系统对话框确认，再调用 `Manager::stop_all`。不经过网页，网页无响应时也能退出。
+- **退出**：有环境在运行时用系统对话框确认，再调用 `Manager::stop_all`。不经过网页，网页无响应时也能退出。`stop_all` 会取消还在检测代理的启动（对应的 `env_start` 返回 `conflict`“启动已取消”），并等已打开的浏览器就绪后再关闭，浏览器卡死时最多约 40 秒。这期间由 Rust 显示“正在关闭”，并且不要阻塞主线程。
 - **回收站到期清理**：启动时和每天调用一次 `Manager::purge_expired`。
 - **标题栏**：macOS 用 `titleBarStyle: "Overlay"` 加 `hiddenTitle: true`。界面在顶部留了 28px，并标了 `data-tauri-drag-region`，需要 `core:window:allow-start-dragging` 权限。建议窗口最小宽度 720、默认 1180×780。
 - **Tab 键**：macOS 的 WKWebView 默认只在输入框之间切换。要让按钮和链接也能用 Tab 到达，需把 `WKPreferences.tabFocusesLinks` 设为 `true`，接线后要在真机上验证。
