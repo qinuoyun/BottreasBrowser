@@ -1,10 +1,29 @@
-标题: macOS 钥匙串条目名
+标题: macOS 钥匙串和 Linux 密钥环条目名
 目的: Cookie 与密码的加密密钥改存在“Bottreas Safe Storage”条目，不与 Chromium 共用。
+  Linux 上是 Secret Service 或 KWallet 里的同名条目，KWallet 文件夹为“Bottreas Keys”。
   发布后不能再改：改名等于丢失旧密钥，已有环境的登录状态会全部失效。
 影响文件:
+  components/os_crypt/async/browser/freedesktop_secret_key_provider.h
   components/os_crypt/common/keychain_password_mac.mm
 验证: 能应用到 160.0.8195.20 的源码。未编译。
 
+diff --git a/components/os_crypt/async/browser/freedesktop_secret_key_provider.h b/components/os_crypt/async/browser/freedesktop_secret_key_provider.h
+index a23313650224..ddec9c71cad8 100644
+--- a/components/os_crypt/async/browser/freedesktop_secret_key_provider.h
++++ b/components/os_crypt/async/browser/freedesktop_secret_key_provider.h
+@@ -144,9 +144,9 @@ class FreedesktopSecretKeyProvider : public KeyProvider {
+   static constexpr char kKeyName[] = "Chrome Safe Storage";
+   static constexpr char kAppName[] = "chrome";
+ #else
+-  static constexpr char kKWalletFolder[] = "Chromium Keys";
+-  static constexpr char kKeyName[] = "Chromium Safe Storage";
+-  static constexpr char kAppName[] = "chromium";
++  static constexpr char kKWalletFolder[] = "Bottreas Keys";
++  static constexpr char kKeyName[] = "Bottreas Safe Storage";
++  static constexpr char kAppName[] = "bottreas";
+ #endif
+ 
+   void InitializeFreedesktopSecretService();
 diff --git a/components/os_crypt/common/keychain_password_mac.mm b/components/os_crypt/common/keychain_password_mac.mm
 index 212b93095214..68c28209e639 100644
 --- a/components/os_crypt/common/keychain_password_mac.mm

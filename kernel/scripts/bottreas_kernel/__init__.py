@@ -3,4 +3,4 @@
 from pathlib import Path
 
 KERNEL_DIR = Path(__file__).resolve().parents[2]
-PLATFORMS = ("macos-arm64", "windows-x64")
+PLATFORMS = ("macos-arm64", "windows-x64", "linux-x64")

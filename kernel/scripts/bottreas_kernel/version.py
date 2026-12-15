@@ -9,6 +9,7 @@ API = (
     "https://versionhistory.googleapis.com/v1/chrome/platforms/{platform}"
     "/channels/extended/versions?pageSize=100"
 )
+# Linux 没有 Extended Stable 渠道，跟随另外两个平台，用同一个源码标签。
 API_PLATFORMS = {"macos-arm64": "mac_arm64", "windows-x64": "win64"}
 
 

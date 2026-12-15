@@ -25,6 +25,7 @@ CONTEXT = b"bottreas-kernel-manifest-v1\n"
 EXECUTABLES = {
     "macos-arm64": "Bottreas.app/Contents/MacOS/Bottreas",
     "windows-x64": "bottreas-kernel/chrome.exe",
+    "linux-x64": "bottreas-kernel/chrome",
 }
 TOP_KEYS = {"schema", "sequence", "generated_at", "kernels"}
 KERNEL_KEYS = {"version", "build", "platform", "url", "size", "sha256", "executable"}

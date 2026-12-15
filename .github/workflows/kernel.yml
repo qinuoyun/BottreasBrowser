@@ -15,7 +15,7 @@ on:
       platform:
         description: 平台
         type: choice
-        options: [全部, macos-arm64, windows-x64]
+        options: [全部, macos-arm64, windows-x64, linux-x64]
         default: macos-arm64
       build:
         description: 包序号；同一个 Chromium 版本重新打包时加一
@@ -67,7 +67,7 @@ jobs:
 
   macos-arm64:
     needs: inputs
-    if: inputs.platform != 'windows-x64'
+    if: inputs.platform == '全部' || inputs.platform == 'macos-arm64'
     uses: ./.github/workflows/kernel-platform.yml
     with:
       platform: macos-arm64
@@ -81,11 +81,25 @@ jobs:
 
   windows-x64:
     needs: inputs
-    if: inputs.platform != 'macos-arm64'
+    if: inputs.platform == '全部' || inputs.platform == 'windows-x64'
     uses: ./.github/workflows/kernel-platform.yml
     with:
       platform: windows-x64
       runner: windows-2025
+      gn_args: ${{ inputs.gn_args }}
+      require_branding: ${{ inputs.sign }}
+      resume_run: ${{ inputs.resume_run }}
+      resume_part: ${{ inputs.resume_part }}
+    secrets:
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+
+  linux-x64:
+    needs: inputs
+    if: inputs.platform == '全部' || inputs.platform == 'linux-x64'
+    uses: ./.github/workflows/kernel-platform.yml
+    with:
+      platform: linux-x64
+      runner: ubuntu-24.04
       gn_args: ${{ inputs.gn_args }}
       require_branding: ${{ inputs.sign }}
       resume_run: ${{ inputs.resume_run }}
@@ -184,3 +198,34 @@ jobs:
     environment: kernel-signing
     permissions: { contents: read }
     steps: *windows-steps
+
+  # Linux 没有系统级的程序签名，测试包和正式包用同一个任务，只有文件名不同。
+  package-linux:
+    name: 打包 Linux
+    needs: linux-x64
+    runs-on: ubuntu-24.04
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel-unsigned-linux-x64
+          path: ${{ runner.temp }}/unsigned
+      - name: 试运行并打包
+        env:
+          BUILD: ${{ inputs.build }}
+          RELEASE: ${{ inputs.sign }}
+        run: kernel/scripts/package-linux.sh "$RUNNER_TEMP/unsigned/unsigned.tar.gz" "$RUNNER_TEMP/dist" "$BUILD"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-linux-x64
+          path: ${{ runner.temp }}/dist/
+          compression-level: 0
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 30

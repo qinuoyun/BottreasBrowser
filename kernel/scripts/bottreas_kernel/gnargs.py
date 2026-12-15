@@ -14,6 +14,7 @@ REQUIRED = {
 TARGETS = {
     "macos-arm64": {"target_os": '"mac"', "target_cpu": '"arm64"'},
     "windows-x64": {"target_os": '"win"', "target_cpu": '"x64"'},
+    "linux-x64": {"target_os": '"linux"', "target_cpu": '"x64"'},
 }
 LINE = re.compile(r'([a-z][a-z0-9_]*)\s*=\s*(true|false|-?\d+|"[^"\\$\n]*")')
 

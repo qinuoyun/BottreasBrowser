@@ -199,6 +199,47 @@ class SignTest(ShellTest):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.check_hash(self.dir / f"dist/bottreas-kernel-{VERSION}-1-windows-x64-unsigned.zip")
 
+    def test_linux(self):
+        # 用假的 chrome 走一遍取出产物和打包。
+        files = ["chrome.stripped", "chrome_crashpad_handler.stripped", "libvulkan.so.1.stripped",
+                 "resources.pak", "chrome_100_percent.pak", "chrome_200_percent.pak", "icudtl.dat",
+                 "MEIPreload/manifest.json", "MEIPreload/preloaded_data.pb", "locales/zh-CN.pak",
+                 "v8_context_snapshot.bin", "chrome_sandbox.stripped"]
+        for name in files:
+            (self.out / name).parent.mkdir(exist_ok=True)
+            (self.out / name).write_text(f"#!/bin/bash\necho Bottreas {VERSION} unknown\n")
+        result = self.run_script("build.sh", "package", PLATFORM="linux-x64")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        unsigned = self.dir / "temp/kernel-unsigned/unsigned.tar.gz"
+        for release, suffix in (("false", "-unsigned"), ("true", "")):
+            with self.subTest(release=release):
+                result = self.run_script("package-linux.sh", unsigned, self.dir / "dist", 1, RELEASE=release)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                package = self.dir / f"dist/bottreas-kernel-{VERSION}-1-linux-x64{suffix}.zip"
+                self.check_hash(package)
+        with zipfile.ZipFile(package) as archive:
+            modes = {info.filename: info.external_attr >> 16 & 0o777
+                     for info in archive.infolist() if not info.is_dir()}
+        self.assertEqual(modes["bottreas-kernel/chrome"], 0o755)
+        self.assertEqual(modes["bottreas-kernel/chrome_crashpad_handler"], 0o755)
+        self.assertEqual(modes["bottreas-kernel/libvulkan.so.1"], 0o644)
+        self.assertIn("bottreas-kernel/locales/zh-CN.pak", modes)
+        self.assertIn("bottreas-kernel/v8_context_snapshot.bin", modes)
+        self.assertNotIn("bottreas-kernel/chrome_sandbox", modes)
+
+        (self.out / "icudtl.dat").unlink()
+        self.assertNotEqual(self.run_script("build.sh", "package", PLATFORM="linux-x64").returncode, 0)
+
+    def test_linux_rejects_wrong_version(self):
+        root = self.dir / "in/bottreas-kernel"
+        root.mkdir(parents=True)
+        (root / "chrome").write_text("#!/bin/bash\necho Bottreas 1.2.3.4\n")
+        (root / "chrome").chmod(0o755)
+        pack(self.dir / "in", self.dir / "unsigned.tar.gz")
+        result = self.run_script("package-linux.sh", self.dir / "unsigned.tar.gz", self.dir / "dist", 1)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.dir / "dist").exists())
+
     def test_required_signing(self):
         self.windows_input()
         result = self.run_script("sign-windows.sh", self.dir / "unsigned.tar.gz", self.dir / "dist", 1,
