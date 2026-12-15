@@ -17,6 +17,7 @@ use crate::check::{CheckResult, DEFAULT_CHECK_URL, check};
 use crate::forwarder::Forwarder;
 use crate::home::{Checked, Home, Link};
 use crate::model::{EnvFilter, EnvInput, Environment, Proxy, ProxyInput};
+use crate::overview::Overview;
 use crate::process::{self, Kernel};
 use crate::secrets::{SecretStore, proxy_key};
 use crate::store::{Store, now_ms};
@@ -273,6 +274,11 @@ impl Manager {
         check(&forwarder, &self.check_url()?).await
     }
 
+    /// 网站在这个环境里读到的值。每次启动时更新，从未读到过时返回 `None`。
+    pub fn overview(&self, id: &str) -> Result<Option<Overview>> {
+        self.store.overview(id)
+    }
+
     pub fn check_url(&self) -> Result<String> {
         Ok(self.store.setting(CHECK_URL_KEY)?.unwrap_or_else(|| DEFAULT_CHECK_URL.into()))
     }
@@ -387,24 +393,24 @@ impl Manager {
             None => (None, None),
         };
 
-        let first_page = if restore_tabs {
-            forget_crash(&dir)?;
+        // 首页服务还用来读取环境信息，所以不打开首页时也要启动，读完再关。
+        let kept = restore_tabs && self.homes().contains_key(id);
+        if kept {
             if let Some(home) = self.homes().get(id) {
                 home.relink(link);
             }
-            FirstPage::Restore
+        } else if let Ok(home) = Home::start(Arc::downgrade(self), id, link).await {
+            self.homes().insert(id.into(), home);
+        }
+        let home_url = self.homes().get(id).map(Home::url);
+        let (first_page, keep_home) = if restore_tabs {
+            forget_crash(&dir)?;
+            (FirstPage::Restore, kept)
         } else if let Some(url) = &env.input.start_url {
-            FirstPage::Url(url.clone())
+            (FirstPage::Url(url.clone()), false)
         } else {
-            match Home::start(Arc::downgrade(self), id, link).await {
-                Ok(home) => {
-                    let url = home.url();
-                    self.homes().insert(id.into(), home);
-                    FirstPage::Url(url)
-                }
-                // 首页只是方便查看，开不了不该挡住环境。
-                Err(_) => FirstPage::NewTab,
-            }
+            // 首页只是方便查看，开不了不该挡住环境。
+            (home_url.map_or(FirstPage::NewTab, FirstPage::Url), true)
         };
 
         let port = forwarder.as_ref().map(|f| f.port());
@@ -431,6 +437,22 @@ impl Manager {
             process::kill_group(pid);
             let _ = child.wait().await;
             return Err(error);
+        }
+
+        // 在环境可用之前读完，外部调试客户端就不会看到多出来的页面。
+        let reader = self.homes().get(id).map(Home::reader);
+        let values = match reader {
+            Some(reader) => reader.read(&cdp).await,
+            None => None,
+        };
+        // 只是供查看的信息，存不了也不影响使用。
+        let _ = self.store.save_overview(id, values.as_ref());
+        if keep_home {
+            if let Some(home) = self.homes().get(id) {
+                home.finish_reading();
+            }
+        } else {
+            self.homes().remove(id);
         }
 
         let (exit, exited) = watch::channel(false);

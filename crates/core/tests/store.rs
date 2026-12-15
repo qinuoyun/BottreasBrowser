@@ -1,4 +1,5 @@
 use bottreas_core::model::{EnvFilter, EnvInput, ProxyInput, Scheme};
+use bottreas_core::overview::{Overview, Values};
 use bottreas_core::secrets::{MemoryStore, SecretStore};
 use bottreas_core::store::{Store, now_ms};
 
@@ -122,4 +123,33 @@ fn memory_secrets() {
     assert_eq!(secrets.get("k").unwrap().as_deref(), Some("v"));
     secrets.delete("k").unwrap();
     assert_eq!(secrets.get("k").unwrap(), None);
+}
+
+#[test]
+fn upgrading_keeps_data_and_overview_remembers_the_last_good_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("browser.db");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(include_str!("../src/schema.sql")).unwrap();
+    conn.execute_batch(
+        "INSERT INTO environments (id, name, color, created_at) VALUES ('e', '旧环境', '#4F7CFF', 1);
+         PRAGMA user_version = 1;",
+    )
+    .unwrap();
+    drop(conn);
+
+    let store = Store::open(&path).unwrap();
+    assert!(dir.path().join("browser.v1.bak").exists());
+    assert_eq!(store.environment("e").unwrap().input.name, "旧环境");
+    assert_eq!(store.overview("e").unwrap(), None);
+    store.save_overview("e", None).unwrap();
+    assert_eq!(store.overview("e").unwrap(), None);
+
+    let values = Values { timezone: Some("Asia/Shanghai".into()), ..Default::default() };
+    store.save_overview("e", Some(&values)).unwrap();
+    let good = store.overview("e").unwrap().unwrap();
+    assert!(!good.stale && good.rows.iter().any(|row| row.value == "Asia/Shanghai"));
+    store.save_overview("e", None).unwrap();
+    assert_eq!(store.overview("e").unwrap().unwrap(), Overview { stale: true, ..good });
+    assert_eq!(store.overview("missing").unwrap_err().code(), "not_found");
 }

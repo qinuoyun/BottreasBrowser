@@ -2,27 +2,40 @@
 //! 每个环境一个只监听本机的随机端口，路径里带随机值，别的网页猜不到也读不到。
 
 use std::net::Ipv4Addr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::Duration;
 
 use axum::Router;
-use axum::extract::State;
+use axum::body::Bytes;
+use axum::extract::rejection::BytesRejection;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, HeaderName, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
+use tokio::time::timeout;
 use uuid::Uuid;
 
+use crate::cdp::Cdp;
 use crate::check::CheckResult;
 use crate::forwarder::Forwarder;
 use crate::manager::Manager;
 use crate::model::Proxy;
+use crate::overview::Values;
+use crate::process;
 use crate::store::now_ms;
 use crate::{Error, Result};
 
 const HTML: &str = include_str!("home.html");
+const PROBE: &str = include_str!("probe.html");
+/// 单独启动约需 0.7 秒，同时启动多个时实测最长 2.4 秒。
+const READ_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_REPORT: usize = 32 * 1024;
 
 /// 丢弃它会关闭端口。
 pub struct Home {
@@ -38,6 +51,37 @@ struct Page {
     /// `None` 表示直连。
     link: Mutex<Option<Link>>,
     checking: tokio::sync::Mutex<()>,
+    /// 这次启动的环境信息还没读完。
+    reading: AtomicBool,
+    /// 只在读取页打开期间有值，收到一次就取走。
+    report: Mutex<Option<oneshot::Sender<Values>>>,
+}
+
+/// 让浏览器打开一个隐藏页面，读取网站能看到的值。
+pub struct Reader(Arc<Page>);
+
+impl Reader {
+    /// 最多等 5 秒，读不到返回 `None`。
+    /// 隐藏页面不在标签栏里，也不进历史和会话记录。
+    pub async fn read(self, cdp: &Cdp) -> Option<Values> {
+        let page = self.0;
+        let (sender, receiver) = oneshot::channel();
+        *page.report() = Some(sender);
+        let mut target = None;
+        let read = timeout(READ_TIMEOUT, async {
+            let params = json!({"url": format!("{}probe", page.url()), "hidden": true});
+            target = Some(cdp.call("Target.createTarget", params).await.ok()?);
+            receiver.await.ok()
+        });
+        let values = read.await.ok().flatten();
+        page.report().take();
+        if let Some(target) = target {
+            let params = json!({"targetId": target["targetId"]});
+            let _ = timeout(READ_TIMEOUT, cdp.call("Target.closeTarget", params)).await;
+        }
+        let proxied = page.link().is_some();
+        values.map(|values| Values { proxied, device_name: process::device_name(), ..values })
+    }
 }
 
 /// 环境启动时用的代理和最近一次检测结果。
@@ -85,8 +129,13 @@ impl Home {
             secret: Uuid::new_v4().simple().to_string(),
             link: Mutex::new(link),
             checking: Default::default(),
+            reading: AtomicBool::new(true),
+            report: Default::default(),
         });
-        let app = Router::new().fallback(serve).with_state(page.clone());
+        let app = Router::new()
+            .fallback(serve)
+            .layer(DefaultBodyLimit::max(MAX_REPORT))
+            .with_state(page.clone());
         let task = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
@@ -94,12 +143,22 @@ impl Home {
     }
 
     pub fn url(&self) -> String {
-        format!("http://{}/{}/", self.page.host, self.page.secret)
+        self.page.url()
+    }
+
+    pub fn reader(&self) -> Reader {
+        Reader(self.page.clone())
+    }
+
+    /// 读取结果已经存好（或确定读不到），首页不用再等。
+    pub fn finish_reading(&self) {
+        self.page.reading.store(false, Ordering::Relaxed);
     }
 
     /// 异常退出后重新启动：地址不变，换成新的转发器和检测结果。
     pub fn relink(&self, link: Option<Link>) {
         *self.page.link() = link;
+        self.page.reading.store(true, Ordering::Relaxed);
     }
 }
 
@@ -114,6 +173,7 @@ async fn serve(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
+    body: std::result::Result<Bytes, BytesRejection>,
 ) -> Response {
     let header = |name: HeaderName| headers.get(name).and_then(|v| v.to_str().ok());
     let path = uri.path().trim_start_matches('/');
@@ -125,13 +185,16 @@ async fn serve(
         return StatusCode::NOT_FOUND.into_response();
     }
     let own = format!("http://{}", page.host);
+    let same_origin = header(header::ORIGIN) == Some(&own);
     let mut response = match (&method, rest) {
+        (&Method::GET, "probe") if page.report().is_some() => document(PROBE, "'self'"),
+        (&Method::POST, "report") if same_origin => {
+            page.receive(body, header(header::ACCEPT_LANGUAGE))
+        }
         (&Method::GET, "") => page.html(),
         (&Method::GET, "data") => page.data().map_or_else(unavailable, json_response),
-        (&Method::POST, "check") if header(header::ORIGIN) == Some(&own) => {
-            json_response(json!(page.check().await))
-        }
-        (&Method::POST, "check") => StatusCode::FORBIDDEN.into_response(),
+        (&Method::POST, "check") if same_origin => json_response(json!(page.check().await)),
+        (&Method::POST, "check" | "report") => StatusCode::FORBIDDEN.into_response(),
         _ => StatusCode::NOT_FOUND.into_response(),
     };
     let headers = response.headers_mut();
@@ -149,7 +212,49 @@ fn unavailable(_: Error) -> Response {
     StatusCode::SERVICE_UNAVAILABLE.into_response()
 }
 
+/// `connect` 是页面可以访问的来源。
+fn document(html: &str, connect: &str) -> Response {
+    let nonce = Uuid::new_v4().simple().to_string();
+    let policy = format!(
+        "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; \
+         connect-src {connect}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    );
+    let headers = [
+        (header::CONTENT_TYPE, "text/html; charset=utf-8".into()),
+        (header::CONTENT_SECURITY_POLICY, policy),
+    ];
+    (headers, html.replace("{{nonce}}", &nonce)).into_response()
+}
+
 impl Page {
+    fn url(&self) -> String {
+        format!("http://{}/{}/", self.host, self.secret)
+    }
+
+    fn report(&self) -> MutexGuard<'_, Option<oneshot::Sender<Values>>> {
+        self.report.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 隐藏页面的 `navigator.languages` 不完整，语言以请求头为准。
+    fn receive(
+        &self,
+        body: std::result::Result<Bytes, BytesRejection>,
+        language: Option<&str>,
+    ) -> Response {
+        let body = match body {
+            Ok(body) => body,
+            Err(rejection) => return rejection.into_response(),
+        };
+        let Ok(values) = serde_json::from_slice::<Values>(&body) else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        let Some(sender) = self.report().take() else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let _ = sender.send(Values { language: language.map(String::from), ..values });
+        StatusCode::NO_CONTENT.into_response()
+    }
+
     fn link(&self) -> MutexGuard<'_, Option<Link>> {
         self.link.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -159,7 +264,6 @@ impl Page {
     }
 
     fn html(&self) -> Response {
-        let nonce = Uuid::new_v4().simple().to_string();
         // 只有直连环境的页面需要访问检测服务。
         let service = match (&*self.link(), self.manager().and_then(|m| m.check_url())) {
             (None, Ok(url)) => reqwest::Url::parse(&url)
@@ -167,16 +271,7 @@ impl Page {
                 .unwrap_or_default(),
             _ => String::new(),
         };
-        let policy = format!(
-            "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; \
-             connect-src 'self' {service}; base-uri 'none'; form-action 'none'; \
-             frame-ancestors 'none'"
-        );
-        let headers = [
-            (header::CONTENT_TYPE, "text/html; charset=utf-8".into()),
-            (header::CONTENT_SECURITY_POLICY, policy),
-        ];
-        (headers, HTML.replace("{{nonce}}", &nonce)).into_response()
+        document(HTML, format!("'self' {service}").trim_end())
     }
 
     /// 名称、备注等每次都读最新的；代理是启动时用的那个。
@@ -200,6 +295,8 @@ impl Page {
             "proxy": link.as_ref().map(|l| json!({"name": l.proxy.input.name})),
             "check": link.as_ref().map(|l| &l.check),
             "check_url": check_url,
+            "overview": manager.overview(&self.env_id)?,
+            "reading": self.reading.load(Ordering::Relaxed),
         }))
     }
 
@@ -346,7 +443,7 @@ mod tests {
         home.relink(Some(link));
         let proxied = reqwest::get(home.url()).await.unwrap();
         let policy = proxied.headers()["content-security-policy"].to_str().unwrap();
-        assert!(policy.contains("connect-src 'self' ;"));
+        assert!(policy.contains("connect-src 'self';"));
     }
 
     #[tokio::test]
@@ -405,5 +502,53 @@ mod tests {
 
         drop(forwarder);
         assert_eq!(check().await["error"]["message"], "环境没有在运行");
+    }
+
+    #[tokio::test]
+    async fn a_report_is_taken_once_and_only_while_reading() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = manager(dir.path());
+        let id = manager.create_environment(&EnvInput::named("a")).unwrap().env.id;
+        let home = Home::start(Arc::downgrade(&manager), &id, None).await.unwrap();
+        let (url, http) = (home.url(), Client::new());
+        let origin = format!("http://{}", home.page.host);
+        let report = |body: String| {
+            let request = http.post(format!("{url}report")).header("Accept-Language", "zh-CN,zh");
+            request.header("Origin", &origin).body(body)
+        };
+        let body = r#"{"timezone":"Asia/Shanghai","language":"假的","extra":"x"}"#.to_string();
+        assert_eq!(status(http.get(format!("{url}probe"))).await, 404);
+        assert_eq!(status(report(body.clone())).await, 404);
+
+        let (sender, receiver) = oneshot::channel();
+        *home.page.report() = Some(sender);
+        assert_eq!(status(http.get(format!("{url}probe"))).await, 200);
+        assert_eq!(status(http.post(format!("{url}report")).body(body.clone())).await, 403);
+        assert_eq!(status(report("x".repeat(MAX_REPORT + 1))).await, 413);
+        assert_eq!(status(report("不是 JSON".into())).await, 400);
+        assert_eq!(status(report(body.clone())).await, 204);
+        assert_eq!(status(report(body)).await, 404);
+        let expected = Values {
+            timezone: Some("Asia/Shanghai".into()),
+            language: Some("zh-CN,zh".into()),
+            ..Default::default()
+        };
+        assert_eq!(receiver.await.unwrap(), expected);
+    }
+
+    #[tokio::test]
+    async fn a_silent_page_is_given_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = manager(dir.path());
+        let id = manager.create_environment(&EnvInput::named("a")).unwrap().env.id;
+        let home = Home::start(Arc::downgrade(&manager), &id, None).await.unwrap();
+        // 没有回应的浏览器。
+        let (ours, _theirs) = tokio::io::duplex(1024);
+        let (reader, writer) = tokio::io::split(ours);
+        let cdp = Cdp::new(reader, writer);
+        let started = std::time::Instant::now();
+        assert_eq!(home.reader().read(&cdp).await, None);
+        assert!(started.elapsed() < Duration::from_secs(6));
+        assert!(home.page.report().is_none());
     }
 }

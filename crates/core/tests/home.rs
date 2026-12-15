@@ -11,10 +11,11 @@ use std::time::Duration;
 use bottreas_core::cdp::Cdp;
 use bottreas_core::manager::{Config, Manager};
 use bottreas_core::model::{EnvInput, ProxyInput, Scheme};
+use bottreas_core::overview::{Row, Values};
 use bottreas_core::process::Kernel;
 use bottreas_core::secrets::MemoryStore;
 use serde_json::{Value, json};
-use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 fn manager(dir: &Path) -> Arc<Manager> {
     let path = std::env::var("BOTTREAS_KERNEL").expect("请设置 BOTTREAS_KERNEL");
@@ -134,6 +135,9 @@ async fn a_proxied_home_uses_the_start_check_and_rechecks_through_the_proxy() {
     assert_eq!(tab.eval("document.images.length").await, 0);
     assert_eq!(checks(), 1, "首页不该重复检测");
 
+    let webrtc = |row: &Row| row.label == "WebRTC" && row.value.contains("已禁用");
+    assert!(manager.overview(&id).unwrap().unwrap().rows.iter().any(webrtc));
+
     tab.check_again().await;
     tab.wait_text("203.0.113.9").await;
     assert_eq!(checks(), 2);
@@ -221,5 +225,84 @@ async fn a_restored_home_still_works_after_a_crash() {
     tab.wait_text("203.0.113.9").await;
     tab.check_again().await;
     tab.wait_text("203.0.113.9").await;
+    manager.stop_all().await;
+}
+
+/// 在普通标签页里用同一段脚本读一遍，作为对照。
+async fn rows_in_a_normal_tab(cdp: &Cdp) -> Vec<Row> {
+    use axum::http::HeaderMap;
+    use axum::response::Html;
+    use axum::routing::{get, post};
+    let (sender, mut receiver) = unbounded_channel();
+    let page = include_str!("../src/probe.html");
+    let report = move |headers: HeaderMap, body: String| async move {
+        let language = headers["accept-language"].to_str().unwrap().to_string();
+        let values: Values = serde_json::from_str(&body).unwrap();
+        sender.send(Values { language: Some(language), ..values }).unwrap();
+    };
+    let app = axum::Router::new()
+        .route("/", get(move || async move { Html(page) }))
+        .route("/report", post(report));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    cdp.call("Target.createTarget", json!({"url": url})).await.unwrap();
+    let values = receiver.recv().await.unwrap();
+    server.abort();
+    values.rows()
+}
+
+#[tokio::test]
+async fn the_overview_matches_a_normal_tab_and_leaves_no_trace() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = manager(dir.path());
+    let web = support::open_web().await;
+    let mut env = EnvInput::named("a");
+    env.start_url = Some(format!("http://{web}/"));
+    let id = manager.create_environment(&env).unwrap().env.id;
+    assert_eq!(manager.overview(&id).unwrap(), None);
+    manager.start(&id).await.unwrap();
+
+    let overview = manager.overview(&id).unwrap().unwrap();
+    assert!(!overview.stale);
+    let cdp = manager.cdp(&id).unwrap();
+    assert_eq!(support::pages(&cdp).await.len(), 1);
+    let same = |row: &Row| !matches!(row.label, "设备名称" | "电池");
+    let hidden: Vec<&Row> = overview.rows.iter().filter(|row| same(row)).collect();
+    let normal = rows_in_a_normal_tab(&cdp).await;
+    let normal: Vec<&Row> = normal.iter().filter(|row| same(row)).collect();
+    assert_eq!(hidden, normal);
+    let unreadable: Vec<&Row> = overview.rows.iter().filter(|r| r.value == "读不到").collect();
+    assert!(unreadable.is_empty(), "{unreadable:?}");
+
+    manager.stop(&id).await.unwrap();
+    assert_eq!(manager.overview(&id).unwrap().unwrap(), overview);
+    let history = dir.path().join("envs").join(&id).join("Default").join("History");
+    let urls: Vec<String> = rusqlite::Connection::open(history)
+        .unwrap()
+        .prepare("SELECT url FROM urls")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(urls.contains(&env.start_url.unwrap()), "{urls:?}");
+    assert!(!urls.iter().any(|url| url.ends_with("/probe")), "{urls:?}");
+}
+
+#[tokio::test]
+async fn the_home_page_shows_the_overview() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = manager(dir.path());
+    set_check_service(&manager, support::open_web().await);
+    let id = manager.create_environment(&EnvInput::named("a")).unwrap().env.id;
+    manager.start(&id).await.unwrap();
+    let mut tab = Tab::first(&manager, &id).await;
+    let text = tab.wait_text("Do Not Track").await;
+    assert!(text.contains("启动时读取") && text.contains("网站读不到"), "{text}");
+    let states = "Promise.all(['geolocation', 'camera', 'microphone', 'notifications'].map(\
+                  async name => (await navigator.permissions.query({name})).state))\
+                  .then(states => states.join())";
+    assert_eq!(tab.eval(states).await, "prompt,prompt,prompt,prompt");
     manager.stop_all().await;
 }

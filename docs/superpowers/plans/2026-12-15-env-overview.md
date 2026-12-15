@@ -16,7 +16,7 @@
 
 - 只读。不显示没有的功能（“噪音”“隐私”“基于 IP 匹配”），不出现“防关联”。
 - 不弹权限请求；不打开可见的标签页；不占用外部 CDP 客户端的名额。
-- 读取整体最多 3 秒，单项最多 1.5 秒；失败不影响环境启动。
+- 读取整体最多 5 秒，单项最多 3 秒（原定 3 秒和 1.5 秒，实测同时启动多个时不够）；失败不影响环境启动。
 - 值只存本机，不写日志；不放进 `EnvView` 和本机 API。
 - 提交前 `cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`npm run check` 通过。不推送。
 
@@ -41,7 +41,7 @@
 **Files:** 新增 `crates/core/src/probe.html`；修改 `home.rs`、`home.html`、`manager.rs`；测试 `home.rs` 内和 `crates/core/tests/home.rs`。
 
 **Interfaces:**
-- `Home::reader(&self) -> Reader`；`Reader::read(self, cdp: &Cdp) -> Option<Values>`（async，最多 3 秒）
+- `Home::reader(&self) -> Reader`；`Reader::read(self, cdp: &Cdp) -> Option<Values>`（async，最多 5 秒）
 - `Manager::overview(&self, id: &str) -> Result<Option<Overview>>`
 - 首页新增 `GET probe`、`POST report`；`data` 增加 `overview` 和 `reading`
 

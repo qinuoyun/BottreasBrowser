@@ -6,10 +6,12 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use uuid::Uuid;
 
 use crate::model::{EnvFilter, EnvInput, Environment, Group, Proxy, ProxyInput, Scheme};
+use crate::overview::{Overview, Values};
 use crate::{Error, Result};
 
 /// 按顺序执行，只能在末尾追加。`user_version` 记录已执行到第几个。
-const MIGRATIONS: &[&str] = &[include_str!("schema.sql")];
+const MIGRATIONS: &[&str] =
+    &[include_str!("schema.sql"), include_str!("migrations/2-overview.sql")];
 
 const ENV_COLUMNS: &str = "id, name, color, group_id, note, proxy_id, start_url, kernel_major, \
                            created_at, last_started_at, deleted_at";
@@ -131,6 +133,27 @@ impl Store {
     pub fn mark_started(&self, id: &str, kernel_major: u32) -> Result<()> {
         let sql = "UPDATE environments SET last_started_at = ?2, kernel_major = ?3 WHERE id = ?1";
         found(self.conn().execute(sql, params![id, now_ms(), kernel_major])?, "环境")
+    }
+
+    /// `None` 表示这次没有读到，留着上次的值。
+    pub fn save_overview(&self, id: &str, values: Option<&Values>) -> Result<()> {
+        let json = values.map(|v| serde_json::to_string(v).expect("总能转成 JSON"));
+        let sql = "UPDATE environments SET overview = COALESCE(?2, overview), \
+                   overview_at = IIF(?2 IS NULL, overview_at, ?3), overview_failed = ?2 IS NULL \
+                   WHERE id = ?1";
+        found(self.conn().execute(sql, params![id, json, now_ms()])?, "环境")
+    }
+
+    /// 从来没有读到过时返回 `None`。
+    pub fn overview(&self, id: &str) -> Result<Option<Overview>> {
+        let sql = "SELECT overview, overview_at, overview_failed FROM environments WHERE id = ?1";
+        let row = |r: &Row| -> rusqlite::Result<(Option<String>, Option<i64>, bool)> {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        };
+        let (json, at, stale) =
+            self.conn().query_row(sql, [id], row).optional()?.ok_or(Error::NotFound("环境"))?;
+        let values = json.and_then(|json| serde_json::from_str::<Values>(&json).ok());
+        Ok(values.zip(at).map(|(values, at)| Overview { at, stale, rows: values.rows() }))
     }
 
     /// 只删记录；数据目录由调用方先删。

@@ -63,6 +63,12 @@ pub fn spawn(kernel: &Kernel, args: &[OsString]) -> Result<(Child, Cdp)> {
     Ok((child, Cdp::new(reader, writer)))
 }
 
+/// 这台电脑的名称。
+pub fn device_name() -> Option<String> {
+    let name = nix::unistd::gethostname().ok()?.into_string().ok()?;
+    Some(name.trim_end_matches(".local").into())
+}
+
 pub fn kill_group(pid: u32) {
     let _ = killpg(Pid::from_raw(pid as i32), Signal::SIGKILL);
 }

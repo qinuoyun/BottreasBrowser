@@ -55,6 +55,11 @@
       button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
       dl { display: grid; grid-template-columns: 80px minmax(0, 1fr); gap: 10px 16px; margin: 0; padding: 18px 24px 22px; }
       dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+      #overview { border-top: 1px solid var(--line); }
+      #overview dl { grid-template-columns: 110px minmax(0, 1fr); padding-top: 10px; font-size: 14px; }
+      h2 { margin: 0; padding: 18px 24px 0; font-size: 15px; }
+      #read { margin: 0; padding: 0 24px; font-size: 13px; }
+      small { display: block; color: var(--muted); }
     </style>
   </head>
   <body>
@@ -73,6 +78,11 @@
       </section>
       <p id="restart" class="warn" hidden>代理已改，需重启生效</p>
       <dl id="info"></dl>
+      <div id="overview">
+        <h2>环境概述</h2>
+        <p id="read" class="muted" role="status">正在读取…</p>
+        <dl id="values"></dl>
+      </div>
     </main>
     <script nonce="{{nonce}}">
       const $ = (id) => document.getElementById(id);
@@ -141,6 +151,35 @@
         }
       }
 
+      // 首页常常比读取先打开，所以要等它读完。
+      async function overview() {
+        for (let i = 0; data.reading && i < 10; i++) {
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+          data = await (await fetch("data")).json();
+        }
+        const found = data.overview;
+        if (!found) {
+          $("read").textContent = "没有读到，重新启动环境后再看";
+          return;
+        }
+        const time = new Date(found.at).toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short" });
+        $("read").textContent = `网站在这个环境里读到的值，${time} 启动时读取${found.stale ? "。最近一次启动没有读到" : ""}`;
+        $("values").replaceChildren(
+          ...found.rows.flatMap(({ label, value, hint }) => {
+            const dt = document.createElement("dt");
+            const dd = document.createElement("dd");
+            dt.textContent = label;
+            dd.textContent = value;
+            if (hint) {
+              const small = document.createElement("small");
+              small.textContent = hint;
+              dd.append(small);
+            }
+            return [dt, dd];
+          }),
+        );
+      }
+
       async function load() {
         data = await (await fetch("data")).json();
         document.title = data.name;
@@ -152,6 +191,7 @@
         row("标签", data.tags.join("、"));
         row("备注", data.note);
         row("内核版本", data.kernel);
+        overview().catch(() => ($("read").textContent = "没有读到，重新启动环境后再看"));
         if (data.check) show(data.check);
         else await check();
       }

@@ -1,0 +1,175 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>读取环境信息</title>
+<body>
+  <script nonce="{{nonce}}">
+    // 只读取网站本来就能读到的值，不调用任何会弹出权限请求的接口。
+    const FONTS = [
+      "Arial", "Arial Black", "Avenir", "Baskerville", "Calibri", "Cambria", "Comic Sans MS",
+      "Consolas", "Courier New", "DengXian", "Didot", "FangSong", "Futura", "Geneva", "Georgia",
+      "Gill Sans", "Heiti SC", "Helvetica", "Helvetica Neue", "Hiragino Sans GB", "Impact",
+      "KaiTi", "Kaiti SC", "Menlo", "Microsoft YaHei", "Monaco", "Noto Sans CJK SC", "Optima",
+      "Palatino", "PingFang HK", "PingFang SC", "PingFang TC", "Segoe UI", "SimHei", "SimSun",
+      "Songti SC", "Tahoma", "Times New Roman", "Trebuchet MS", "Verdana",
+    ];
+    const SAMPLE = "Bottreas 环境 mmWW 123";
+
+    async function digest(data) {
+      const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+      const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+      return [...hash.slice(0, 4)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    }
+
+    const webgl = (() => {
+      const canvas = document.createElement("canvas");
+      const gl = canvas.getContext("webgl", { preserveDrawingBuffer: true });
+      return gl && { canvas, gl, info: gl.getExtension("WEBGL_debug_renderer_info") };
+    })();
+
+    const high = navigator.userAgentData?.getHighEntropyValues([
+      "architecture",
+      "fullVersionList",
+      "platformVersion",
+    ]);
+
+    const READERS = {
+      async browser() {
+        const brands = (await high).fullVersionList.filter(({ brand }) => !/not.*brand/i.test(brand));
+        const { brand, version } = brands.find(({ brand }) => brand !== "Chromium") ?? brands[0];
+        return `${brand} ${version}`;
+      },
+      ua: () => navigator.userAgent,
+      async os() {
+        const { platform, platformVersion, architecture } = await high;
+        return `${platform} ${platformVersion} · ${architecture}`;
+      },
+      timezone: () => Intl.DateTimeFormat().resolvedOptions().timeZone,
+      geolocation: async () => (await navigator.permissions.query({ name: "geolocation" })).state,
+      screen: () => ({ width: screen.width, height: screen.height, ratio: devicePixelRatio }),
+      fonts() {
+        const context = document.createElement("canvas").getContext("2d");
+        const width = (font) => {
+          context.font = `40px ${font}`;
+          return context.measureText(SAMPLE).width;
+        };
+        const bases = ["serif", "sans-serif", "monospace"].map((base) => [base, width(base)]);
+        const found = FONTS.filter((font) =>
+          bases.some(([base, expected]) => width(`"${font}", ${base}`) !== expected),
+        );
+        return { tested: FONTS.length, found };
+      },
+      canvas() {
+        const canvas = document.createElement("canvas");
+        canvas.width = 240;
+        canvas.height = 60;
+        const context = canvas.getContext("2d");
+        context.font = "18px Arial";
+        context.fillStyle = "#069";
+        context.fillText(SAMPLE, 4, 30);
+        context.fillStyle = "rgba(200, 80, 20, 0.5)";
+        context.arc(180, 30, 20, 0, Math.PI * 2);
+        context.fill();
+        return digest(canvas.toDataURL());
+      },
+      webgl_image() {
+        if (!webgl) return "";
+        const { gl, canvas } = webgl;
+        const program = gl.createProgram();
+        const shaders = [
+          [gl.VERTEX_SHADER, "attribute vec2 p;varying vec2 v;void main(){v=p;gl_Position=vec4(p,0,1);}"],
+          [gl.FRAGMENT_SHADER, "precision mediump float;varying vec2 v;void main(){gl_FragColor=vec4(v*.5+.5,sin(v.x*9.),1);}"],
+        ];
+        for (const [type, source] of shaders) {
+          const shader = gl.createShader(type);
+          gl.shaderSource(shader, source);
+          gl.compileShader(shader);
+          gl.attachShader(program, shader);
+        }
+        gl.linkProgram(program);
+        gl.useProgram(program);
+        gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-0.9, -0.8, 0.9, -0.5, 0.1, 0.9]), gl.STATIC_DRAW);
+        const position = gl.getAttribLocation(program, "p");
+        gl.enableVertexAttribArray(position);
+        gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        return digest(canvas.toDataURL());
+      },
+      webgl_vendor: () =>
+        webgl ? webgl.gl.getParameter(webgl.info?.UNMASKED_VENDOR_WEBGL ?? webgl.gl.VENDOR) : "",
+      webgl_renderer: () =>
+        webgl ? webgl.gl.getParameter(webgl.info?.UNMASKED_RENDERER_WEBGL ?? webgl.gl.RENDERER) : "",
+      async webgpu() {
+        const adapter = await navigator.gpu?.requestAdapter();
+        return adapter ? `${adapter.info.vendor} ${adapter.info.architecture}`.trim() || "可用" : "";
+      },
+      async audio() {
+        const context = new OfflineAudioContext(1, 5000, 44100);
+        const oscillator = context.createOscillator();
+        const compressor = context.createDynamicsCompressor();
+        oscillator.type = "triangle";
+        oscillator.frequency.value = 10000;
+        oscillator.connect(compressor);
+        compressor.connect(context.destination);
+        oscillator.start();
+        return digest((await context.startRendering()).getChannelData(0));
+      },
+      async media() {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const count = (kind) => devices.filter((device) => device.kind === kind).length;
+        return {
+          microphones: count("audioinput"),
+          cameras: count("videoinput"),
+          speakers: count("audiooutput"),
+        };
+      },
+      rects() {
+        // 隐藏页面的宽度是 0，固定位置并禁止换行，结果才和普通标签页一致。
+        const span = document.createElement("span");
+        span.textContent = SAMPLE;
+        for (const [name, value] of Object.entries({
+          position: "fixed",
+          left: "10px",
+          top: "10px",
+          whiteSpace: "nowrap",
+          font: "17.3px Arial",
+          transform: "rotate(3deg)",
+        }))
+          span.style[name] = value;
+        document.body.append(span);
+        const { x, y, width, height } = span.getBoundingClientRect();
+        span.remove();
+        return digest([x, y, width, height].join());
+      },
+      voices: () =>
+        new Promise((resolve) => {
+          const count = () => speechSynthesis.getVoices().length;
+          if (count()) resolve(count());
+          else speechSynthesis.onvoiceschanged = () => resolve(count());
+        }),
+      cpu: () => navigator.hardwareConcurrency,
+      memory: () => navigator.deviceMemory,
+      do_not_track: () => navigator.doNotTrack === "1",
+      bluetooth: () => navigator.bluetooth?.getAvailability() ?? false,
+      async battery() {
+        const { level, charging } = await navigator.getBattery();
+        return { level, charging };
+      },
+    };
+
+    async function read(reader) {
+      try {
+        const late = new Promise((resolve) => setTimeout(resolve, 3000));
+        return (await Promise.race([reader(), late])) ?? null;
+      } catch {
+        return null;
+      }
+    }
+
+    (async () => {
+      const entries = Object.entries(READERS).map(async ([name, reader]) => [name, await read(reader)]);
+      const values = Object.fromEntries(await Promise.all(entries));
+      await fetch("report", { method: "POST", body: JSON.stringify(values) });
+    })();
+  </script>
+</body>

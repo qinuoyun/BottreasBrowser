@@ -17,7 +17,7 @@ command-fds = "0.3"
 futures-util = "0.3"
 keyring = { version = "3", features = ["apple-native", "windows-native"] }
 log = "0.4"
-nix = { version = "0.30", features = ["signal"] }
+nix = { version = "0.30", features = ["hostname", "signal"] }
 objc2-web-kit = { version = "0.3", features = ["WKPreferences", "WKWebView", "WKWebViewConfiguration"] }
 rcgen = "0.13"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "socks"] }

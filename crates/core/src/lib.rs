@@ -5,6 +5,7 @@ pub mod forwarder;
 pub mod home;
 pub mod manager;
 pub mod model;
+pub mod overview;
 pub mod process;
 pub mod secrets;
 pub mod store;
