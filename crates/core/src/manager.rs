@@ -1,0 +1,513 @@
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use serde::Serialize;
+use serde_json::json;
+use tokio::sync::{broadcast, watch};
+use tokio::time::timeout;
+use uuid::Uuid;
+
+use crate::cdp::Cdp;
+use crate::check::{CheckResult, DEFAULT_CHECK_URL, check};
+use crate::forwarder::Forwarder;
+use crate::model::{EnvFilter, EnvInput, Environment, Proxy, ProxyInput};
+use crate::process::{self, Kernel};
+use crate::secrets::{SecretStore, proxy_key};
+use crate::store::{Store, now_ms};
+use crate::upstream::{Upstream, default_tls};
+use crate::{Error, ProxyError, Result};
+
+const READY_TIMEOUT: Duration = Duration::from_secs(30);
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
+const TRASH_KEEP_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RunState {
+    #[default]
+    Stopped,
+    Starting,
+    Running,
+    Stopping,
+    Crashed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct EnvView {
+    #[serde(flatten)]
+    pub env: Environment,
+    pub state: RunState,
+    /// 运行中代理出了故障。
+    pub proxy_error: Option<ProxyError>,
+    /// 代理在启动后改过，重启环境才生效。
+    pub restart_required: bool,
+}
+
+pub struct Config {
+    pub data_dir: PathBuf,
+    pub kernel: Kernel,
+    pub secrets: Arc<dyn SecretStore>,
+}
+
+pub struct Manager {
+    pub store: Store,
+    secrets: Arc<dyn SecretStore>,
+    data_dir: PathBuf,
+    kernel: Kernel,
+    slots: Mutex<HashMap<String, Slot>>,
+    changes: broadcast::Sender<String>,
+    /// 持有期间，另一个主控打不开同一份数据。
+    _lock: File,
+}
+
+#[derive(Default)]
+struct Slot {
+    state: RunState,
+    live: Option<Live>,
+}
+
+struct Live {
+    cdp: Arc<Cdp>,
+    ticket: String,
+    pid: u32,
+    forwarder: Option<Forwarder>,
+    proxy: ProxyVersion,
+    exited: watch::Receiver<bool>,
+}
+
+/// 启动时用的是哪个代理的哪个版本。
+type ProxyVersion = Option<(String, i64)>;
+
+impl Manager {
+    pub fn open(config: Config) -> Result<Arc<Self>> {
+        std::fs::create_dir_all(config.data_dir.join("envs"))?;
+        let lock = File::create(config.data_dir.join("manager.lock"))?;
+        if lock.try_lock().is_err() {
+            return Err(Error::Conflict("Bottreas 浏览器已经在运行".into()));
+        }
+        let manager = Self {
+            store: Store::open(&config.data_dir.join("browser.db"))?,
+            secrets: config.secrets,
+            data_dir: config.data_dir,
+            kernel: config.kernel,
+            slots: Mutex::default(),
+            changes: broadcast::channel(256).0,
+            _lock: lock,
+        };
+        manager.kill_leftovers()?;
+        Ok(Arc::new(manager))
+    }
+
+    /// 环境状态变化时收到它的 id。
+    pub fn subscribe(&self) -> broadcast::Receiver<String> {
+        self.changes.subscribe()
+    }
+
+    fn slots(&self) -> MutexGuard<'_, HashMap<String, Slot>> {
+        self.slots.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn env_dir(&self, id: &str) -> PathBuf {
+        self.data_dir.join("envs").join(id)
+    }
+
+    // ---- 环境 ----
+
+    pub fn environments(&self, filter: &EnvFilter) -> Result<Vec<EnvView>> {
+        self.store.environments(filter)?.into_iter().map(|env| self.view(env)).collect()
+    }
+
+    pub fn environment(&self, id: &str) -> Result<EnvView> {
+        self.view(self.store.environment(id)?)
+    }
+
+    pub fn create_environment(&self, input: &EnvInput) -> Result<EnvView> {
+        self.view(self.store.create_environment(input)?)
+    }
+
+    pub fn update_environment(&self, id: &str, input: &EnvInput) -> Result<EnvView> {
+        self.view(self.store.update_environment(id, input)?)
+    }
+
+    fn view(&self, env: Environment) -> Result<EnvView> {
+        let current = self.proxy_version(&env)?;
+        let slots = self.slots();
+        let slot = slots.get(&env.id);
+        let live = slot.and_then(|s| s.live.as_ref());
+        Ok(EnvView {
+            state: slot.map(|s| s.state).unwrap_or_default(),
+            proxy_error: live.and_then(|l| l.forwarder.as_ref()).and_then(|f| f.last_error()),
+            restart_required: live.is_some_and(|l| l.proxy != current),
+            env,
+        })
+    }
+
+    fn proxy_version(&self, env: &Environment) -> Result<ProxyVersion> {
+        let Some(id) = &env.input.proxy_id else { return Ok(None) };
+        Ok(Some((id.clone(), self.store.proxy(id)?.updated_at)))
+    }
+
+    /// 移入回收站。
+    pub fn trash(&self, id: &str) -> Result<()> {
+        // 拿着锁改，防止和启动同时发生。
+        let slots = self.slots();
+        self.require_stopped(&slots, id)?;
+        self.store.set_deleted(id, Some(now_ms()))
+    }
+
+    pub fn restore(&self, id: &str) -> Result<()> {
+        self.store.set_deleted(id, None)
+    }
+
+    /// 彻底删除，包括登录数据。只接受回收站里的环境。
+    pub fn purge(&self, id: &str) -> Result<()> {
+        let slots = self.slots();
+        self.require_stopped(&slots, id)?;
+        // 先查记录：id 来自调用方，不能直接拿来拼要删除的路径。
+        let env = self.store.environment(id)?;
+        if env.deleted_at.is_none() {
+            return Err(Error::Conflict("请先把环境移入回收站".into()));
+        }
+        match std::fs::remove_dir_all(self.env_dir(&env.id)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+        self.store.purge_environment(&env.id)
+    }
+
+    /// 清理回收站里满 30 天的环境，返回清理的数量。
+    pub fn purge_expired(&self, now: i64) -> Result<usize> {
+        let trash = self.store.environments(&EnvFilter { deleted: true, ..Default::default() })?;
+        let expired =
+            trash.iter().filter(|e| e.deleted_at.is_some_and(|t| now - t >= TRASH_KEEP_MS));
+        let mut count = 0;
+        for env in expired {
+            self.purge(&env.id)?;
+            count += 1;
+        }
+        Ok(count)
+    }
+
+    fn require_stopped(&self, slots: &HashMap<String, Slot>, id: &str) -> Result<()> {
+        match slots.get(id).map(|s| s.state).unwrap_or_default() {
+            RunState::Stopped | RunState::Crashed => Ok(()),
+            _ => Err(Error::Conflict("环境正在运行，请先停止".into())),
+        }
+    }
+
+    // ---- 代理 ----
+
+    pub fn create_proxy(&self, input: &ProxyInput) -> Result<Proxy> {
+        let proxy = self.store.create_proxy(input)?;
+        if let Err(error) = self.save_password(&proxy.id, input) {
+            self.store.delete_proxy(&proxy.id)?;
+            return Err(error);
+        }
+        Ok(proxy)
+    }
+
+    pub fn update_proxy(&self, id: &str, input: &ProxyInput) -> Result<Proxy> {
+        input.validate()?;
+        self.store.proxy(id)?;
+        self.save_password(id, input)?;
+        self.store.update_proxy(id, input)
+    }
+
+    pub fn delete_proxy(&self, id: &str) -> Result<()> {
+        self.store.delete_proxy(id)?;
+        self.secrets.delete(&proxy_key(id))
+    }
+
+    fn save_password(&self, id: &str, input: &ProxyInput) -> Result<()> {
+        match input.password.as_deref() {
+            None => Ok(()),
+            Some("") => self.secrets.delete(&proxy_key(id)),
+            Some(password) => self.secrets.set(&proxy_key(id), password),
+        }
+    }
+
+    pub async fn check_proxy(&self, id: &str) -> Result<CheckResult> {
+        let forwarder = self.forward(&self.store.proxy(id)?).await?;
+        self.check_exit(id, &forwarder).await
+    }
+
+    async fn forward(&self, proxy: &Proxy) -> Result<Forwarder> {
+        Forwarder::start(Upstream {
+            scheme: proxy.input.scheme,
+            host: proxy.input.host.clone(),
+            port: proxy.input.port,
+            username: proxy.input.username.clone(),
+            password: self.secrets.get(&proxy_key(&proxy.id))?,
+            tls: default_tls(),
+        })
+        .await
+    }
+
+    async fn check_exit(&self, id: &str, forwarder: &Forwarder) -> Result<CheckResult> {
+        let url = self.store.setting("check_url")?;
+        let result = check(forwarder, url.as_deref().unwrap_or(DEFAULT_CHECK_URL)).await;
+        let found = result.as_ref().ok();
+        self.store.record_check(
+            id,
+            found.map(|r| r.ip.as_str()),
+            found.and_then(|r| r.country.as_deref()),
+        )?;
+        result
+    }
+
+    // ---- 启动和停止 ----
+
+    /// 启动环境，等它就绪。已在运行则直接返回。
+    pub async fn start(self: &Arc<Self>, id: &str) -> Result<()> {
+        let restore_tabs = {
+            let mut slots = self.slots();
+            let env = self.store.environment(id)?;
+            if env.deleted_at.is_some() {
+                return Err(Error::Conflict("环境在回收站里，请先恢复".into()));
+            }
+            let slot = slots.entry(env.id).or_default();
+            match slot.state {
+                RunState::Running => return Ok(()),
+                RunState::Starting => return Err(Error::Conflict("环境正在启动".into())),
+                RunState::Stopping => return Err(Error::Conflict("环境正在停止".into())),
+                RunState::Stopped | RunState::Crashed => {}
+            }
+            let crashed = slot.state == RunState::Crashed;
+            slot.state = RunState::Starting;
+            crashed
+        };
+        self.changed(id);
+        // 放进独立任务：调用方中途放弃（例如断开 HTTP 请求）时，状态不会卡在启动中。
+        let (manager, id) = (self.clone(), id.to_string());
+        let task = tokio::spawn(async move {
+            let result = manager.launch(&id, restore_tabs).await;
+            if result.is_err() {
+                manager.slots().insert(id.clone(), Slot::default());
+            }
+            manager.changed(&id);
+            result
+        });
+        task.await.map_err(|e| Error::Browser(e.to_string()))?
+    }
+
+    async fn launch(self: &Arc<Self>, id: &str, restore_tabs: bool) -> Result<()> {
+        let env = self.store.environment(id)?;
+        if env.kernel_major.is_some_and(|used| used > self.kernel.major) {
+            return Err(Error::Conflict("这个环境用过更新的内核，不能用旧内核打开".into()));
+        }
+        let dir = self.env_dir(id);
+        std::fs::create_dir_all(&dir)?;
+        if let Some(pid) = process::owner(&dir) {
+            return Err(Error::Conflict(format!("环境数据正被另一个进程（{pid}）使用")));
+        }
+
+        let proxy = env.input.proxy_id.as_deref().map(|id| self.store.proxy(id)).transpose()?;
+        let forwarder = match &proxy {
+            Some(proxy) => {
+                let forwarder = self.forward(proxy).await?;
+                self.check_exit(&proxy.id, &forwarder).await?;
+                Some(forwarder)
+            }
+            None => None,
+        };
+
+        let port = forwarder.as_ref().map(Forwarder::port);
+        let args = arguments(&env, &dir, port, restore_tabs, &self.kernel.extra_args);
+        let (mut child, cdp) = process::spawn(&self.kernel, &args)?;
+        let pid = child.id().ok_or_else(|| Error::Browser("浏览器启动后立即退出".into()))?;
+        let ready = timeout(READY_TIMEOUT, async {
+            loop {
+                tokio::select! {
+                    _ = child.wait() => break Err(Error::Browser("浏览器启动后立即退出".into())),
+                    answer = cdp.call("Browser.getVersion", json!({})) => if answer.is_ok() {
+                        break Ok(());
+                    } else {
+                        // 管道断开时立刻返回错误，等 child.wait 给出结论。
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    },
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| Err(Error::Browser("浏览器 30 秒内没有就绪".into())))
+        .and_then(|()| self.store.mark_started(id, self.kernel.major));
+        if let Err(error) = ready {
+            process::kill_group(pid);
+            let _ = child.wait().await;
+            return Err(error);
+        }
+
+        let (exit, exited) = watch::channel(false);
+        let live = Live {
+            cdp: Arc::new(cdp),
+            ticket: Uuid::new_v4().simple().to_string(),
+            pid,
+            forwarder,
+            proxy: proxy.map(|p| (p.id, p.updated_at)),
+            exited,
+        };
+        self.slots().insert(id.into(), Slot { state: RunState::Running, live: Some(live) });
+
+        let (manager, id) = (self.clone(), id.to_string());
+        tokio::spawn(async move {
+            let clean = child.wait().await.is_ok_and(|status| status.success());
+            {
+                let mut slots = manager.slots();
+                let slot = slots.entry(id.clone()).or_default();
+                // 用户自己退出浏览器也是正常停止。
+                let stopped = clean || slot.state == RunState::Stopping;
+                slot.state = if stopped { RunState::Stopped } else { RunState::Crashed };
+                // 转发端口随 Live 一起关闭。
+                slot.live = None;
+            }
+            let _ = exit.send(true);
+            manager.changed(&id);
+        });
+        Ok(())
+    }
+
+    /// 停止环境，等进程退出。没在运行则直接返回。
+    pub async fn stop(&self, id: &str) -> Result<()> {
+        self.store.environment(id)?;
+        let (cdp, pid, mut exited) = {
+            let mut slots = self.slots();
+            let Some(slot) = slots.get_mut(id) else { return Ok(()) };
+            if slot.state == RunState::Starting {
+                return Err(Error::Conflict("环境正在启动，请稍后再停止".into()));
+            }
+            let Some(live) = &slot.live else { return Ok(()) };
+            slot.state = RunState::Stopping;
+            (live.cdp.clone(), live.pid, live.exited.clone())
+        };
+        self.changed(id);
+        let _ = timeout(CLOSE_TIMEOUT, async {
+            let _ = cdp.call("Browser.close", json!({})).await;
+            let _ = exited.wait_for(|exited| *exited).await;
+        })
+        .await;
+        if !*exited.borrow() {
+            process::kill_group(pid);
+            let _ = exited.wait_for(|exited| *exited).await;
+        }
+        Ok(())
+    }
+
+    /// 同时停止所有环境。退出应用前调用。
+    pub async fn stop_all(self: &Arc<Self>) {
+        let ids: Vec<String> = self.slots().keys().cloned().collect();
+        let mut tasks = tokio::task::JoinSet::new();
+        for id in ids {
+            let manager = self.clone();
+            tasks.spawn(async move { manager.stop(&id).await });
+        }
+        tasks.join_all().await;
+    }
+
+    /// 运行中环境的 CDP 票据。每次启动都会换。
+    pub fn ticket(&self, id: &str) -> Option<String> {
+        self.slots().get(id)?.live.as_ref().map(|live| live.ticket.clone())
+    }
+
+    pub fn cdp(&self, id: &str) -> Option<Arc<Cdp>> {
+        self.slots().get(id)?.live.as_ref().map(|live| live.cdp.clone())
+    }
+
+    fn changed(&self, id: &str) {
+        let _ = self.changes.send(id.into());
+    }
+
+    /// 上次主控意外退出时可能留下的浏览器。正常情况下管道断开后它们会自己退出。
+    fn kill_leftovers(&self) -> Result<()> {
+        for entry in std::fs::read_dir(self.data_dir.join("envs"))? {
+            if let Some(pid) = process::owner(&entry?.path()) {
+                process::kill_group(pid);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn arguments(
+    env: &Environment,
+    dir: &Path,
+    proxy_port: Option<u16>,
+    restore_tabs: bool,
+    extra: &[String],
+) -> Vec<OsString> {
+    let mut data_dir = OsString::from("--user-data-dir=");
+    data_dir.push(dir);
+    let mut args: Vec<OsString> = vec![
+        data_dir,
+        "--remote-debugging-pipe".into(),
+        "--no-first-run".into(),
+        "--no-default-browser-check".into(),
+        format!("--bottreas-env-name={}", env.input.name).into(),
+        format!("--bottreas-env-color={}", env.input.color).into(),
+    ];
+    if let Some(port) = proxy_port {
+        args.push(format!("--proxy-server=socks5://127.0.0.1:{port}").into());
+        // 不是 --force-webrtc-ip-handling-policy：那个在完整浏览器里不起作用，UDP 会直连。
+        args.push("--webrtc-ip-handling-policy=disable_non_proxied_udp".into());
+        args.push("--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1".into());
+    }
+    args.extend(extra.iter().map(OsString::from));
+    if restore_tabs {
+        args.push("--restore-last-session".into());
+    } else if let Some(url) = &env.input.start_url {
+        args.push(url.into());
+    }
+    args
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(proxy_port: Option<u16>, restore_tabs: bool) -> Vec<String> {
+        let mut input = EnvInput::named("一号店 --no-sandbox");
+        input.start_url = Some("https://example.com/".into());
+        let env = Environment {
+            id: "id".into(),
+            input,
+            kernel_major: None,
+            created_at: 0,
+            last_started_at: None,
+            deleted_at: None,
+        };
+        arguments(&env, Path::new("/data/envs/id"), proxy_port, restore_tabs, &[])
+            .into_iter()
+            .map(|a| a.into_string().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn direct_environment_has_no_proxy_flags() {
+        let args = args(None, false);
+        assert!(args.contains(&"--user-data-dir=/data/envs/id".into()));
+        assert!(!args.iter().any(|a| a.contains("proxy") || a.contains("resolver")));
+        assert_eq!(args.last().unwrap(), "https://example.com/");
+    }
+
+    #[test]
+    fn proxied_environment_blocks_dns_and_webrtc_leaks() {
+        let args = args(Some(4000), false);
+        assert!(args.contains(&"--proxy-server=socks5://127.0.0.1:4000".into()));
+        assert!(args.contains(&"--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1".into()));
+        let webrtc = "--webrtc-ip-handling-policy=disable_non_proxied_udp";
+        assert!(args.contains(&webrtc.into()));
+    }
+
+    #[test]
+    fn name_cannot_add_a_flag_and_sandbox_stays_on() {
+        assert!(!args(None, false).contains(&"--no-sandbox".into()));
+    }
+
+    #[test]
+    fn restoring_tabs_does_not_open_the_start_page() {
+        assert_eq!(args(None, true).last().unwrap(), "--restore-last-session");
+    }
+}
