@@ -15,6 +15,7 @@ use uuid::Uuid;
 use crate::cdp::Cdp;
 use crate::check::{CheckResult, DEFAULT_CHECK_URL, check};
 use crate::forwarder::Forwarder;
+use crate::home::{Checked, Home, Link};
 use crate::model::{EnvFilter, EnvInput, Environment, Proxy, ProxyInput};
 use crate::process::{self, Kernel};
 use crate::secrets::{SecretStore, proxy_key};
@@ -64,6 +65,8 @@ pub struct Manager {
     slots: Mutex<HashMap<String, Slot>>,
     /// 正在退出，不再接受启动。只在持有 `slots` 时读写。
     closing: AtomicBool,
+    /// 环境首页。异常退出后保留，恢复的标签页才能打开。需要同时拿两把锁时，先 `slots` 后 `homes`。
+    homes: Mutex<HashMap<String, Home>>,
     changes: broadcast::Sender<String>,
     /// 持有期间，另一个主控打不开同一份数据。
     _lock: File,
@@ -81,7 +84,7 @@ struct Live {
     cdp: Arc<Cdp>,
     ticket: String,
     pid: u32,
-    forwarder: Option<Forwarder>,
+    forwarder: Option<Arc<Forwarder>>,
     proxy: ProxyVersion,
     exited: watch::Receiver<bool>,
 }
@@ -103,6 +106,7 @@ impl Manager {
             kernel: config.kernel,
             slots: Mutex::default(),
             closing: AtomicBool::new(false),
+            homes: Mutex::default(),
             changes: broadcast::channel(256).0,
             _lock: lock,
         };
@@ -121,6 +125,10 @@ impl Manager {
 
     fn slots(&self) -> MutexGuard<'_, HashMap<String, Slot>> {
         self.slots.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn homes(&self) -> MutexGuard<'_, HashMap<String, Home>> {
+        self.homes.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn env_dir(&self, id: &str) -> PathBuf {
@@ -168,7 +176,9 @@ impl Manager {
         // 拿着锁改，防止和启动同时发生。
         let slots = self.slots();
         self.require_stopped(&slots, id)?;
-        self.store.set_deleted(id, Some(now_ms()))
+        self.store.set_deleted(id, Some(now_ms()))?;
+        self.homes().remove(id);
+        Ok(())
     }
 
     pub fn restore(&self, id: &str) -> Result<()> {
@@ -334,7 +344,9 @@ impl Manager {
         let task = tokio::spawn(async move {
             let result = manager.launch(&id, restore_tabs, &cancel).await;
             if result.is_err() {
-                manager.slots().insert(id.clone(), Slot::default());
+                let mut slots = manager.slots();
+                slots.insert(id.clone(), Slot::default());
+                manager.homes().remove(&id);
             }
             manager.changed(&id);
             result
@@ -355,26 +367,48 @@ impl Manager {
         }
 
         let proxy = env.input.proxy_id.as_deref().map(|id| self.store.proxy(id)).transpose()?;
-        let forwarder = match &proxy {
+        let (forwarder, link) = match &proxy {
             Some(proxy) => {
-                let forwarder = self.forward_saved(proxy).await?;
+                let forwarder = Arc::new(self.forward_saved(proxy).await?);
                 // 检测可能要等十几秒，退出应用时不等它。
-                tokio::select! {
+                let result = tokio::select! {
                     checked = self.check_exit(proxy, &forwarder) => checked?,
                     _ = cancel.notified() => {
                         return Err(Error::Conflict("启动已取消".into()));
                     }
                 };
-                Some(forwarder)
+                let link = Link {
+                    proxy: proxy.clone(),
+                    forwarder: Arc::downgrade(&forwarder),
+                    check: Checked::new(Ok(result)),
+                };
+                (Some(forwarder), Some(link))
             }
-            None => None,
+            None => (None, None),
         };
 
-        if restore_tabs {
+        let first_page = if restore_tabs {
             forget_crash(&dir)?;
-        }
-        let port = forwarder.as_ref().map(Forwarder::port);
-        let args = arguments(&env, &dir, port, restore_tabs, &kernel.extra_args);
+            if let Some(home) = self.homes().get(id) {
+                home.relink(link);
+            }
+            FirstPage::Restore
+        } else if let Some(url) = &env.input.start_url {
+            FirstPage::Url(url.clone())
+        } else {
+            match Home::start(Arc::downgrade(self), id, link).await {
+                Ok(home) => {
+                    let url = home.url();
+                    self.homes().insert(id.into(), home);
+                    FirstPage::Url(url)
+                }
+                // 首页只是方便查看，开不了不该挡住环境。
+                Err(_) => FirstPage::NewTab,
+            }
+        };
+
+        let port = forwarder.as_ref().map(|f| f.port());
+        let args = arguments(&env, &dir, port, first_page, &kernel.extra_args);
         let (mut child, cdp) = process::spawn(kernel, &args)?;
         let pid = child.id().ok_or_else(|| Error::Browser("浏览器启动后立即退出".into()))?;
         let ready = timeout(READY_TIMEOUT, async {
@@ -422,6 +456,9 @@ impl Manager {
                 // 用户自己退出浏览器也是正常停止。
                 let stopped = clean || slot.state == RunState::Stopping;
                 slot.state = if stopped { RunState::Stopped } else { RunState::Crashed };
+                if stopped {
+                    manager.homes().remove(&id);
+                }
                 // 转发端口随 Live 一起关闭。
                 slot.live = None;
             }
@@ -549,11 +586,17 @@ fn forget_crash(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+enum FirstPage {
+    Url(String),
+    Restore,
+    NewTab,
+}
+
 fn arguments(
     env: &Environment,
     dir: &Path,
     proxy_port: Option<u16>,
-    restore_tabs: bool,
+    first_page: FirstPage,
     extra: &[String],
 ) -> Vec<OsString> {
     let mut data_dir = OsString::from("--user-data-dir=");
@@ -573,10 +616,10 @@ fn arguments(
         args.push("--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1".into());
     }
     args.extend(extra.iter().map(OsString::from));
-    if restore_tabs {
-        args.push("--restore-last-session".into());
-    } else if let Some(url) = &env.input.start_url {
-        args.push(url.into());
+    match first_page {
+        FirstPage::Url(url) => args.push(url.into()),
+        FirstPage::Restore => args.push("--restore-last-session".into()),
+        FirstPage::NewTab => {}
     }
     args
 }
@@ -585,18 +628,16 @@ fn arguments(
 mod tests {
     use super::*;
 
-    fn args(proxy_port: Option<u16>, restore_tabs: bool) -> Vec<String> {
-        let mut input = EnvInput::named("一号店 --no-sandbox");
-        input.start_url = Some("https://example.com/".into());
+    fn args(proxy_port: Option<u16>, first_page: FirstPage) -> Vec<String> {
         let env = Environment {
             id: "id".into(),
-            input,
+            input: EnvInput::named("一号店 --no-sandbox"),
             kernel_major: None,
             created_at: 0,
             last_started_at: None,
             deleted_at: None,
         };
-        arguments(&env, Path::new("/data/envs/id"), proxy_port, restore_tabs, &[])
+        arguments(&env, Path::new("/data/envs/id"), proxy_port, first_page, &[])
             .into_iter()
             .map(|a| a.into_string().unwrap())
             .collect()
@@ -604,7 +645,7 @@ mod tests {
 
     #[test]
     fn direct_environment_has_no_proxy_flags() {
-        let args = args(None, false);
+        let args = args(None, FirstPage::Url("https://example.com/".into()));
         assert!(args.contains(&"--user-data-dir=/data/envs/id".into()));
         assert!(!args.iter().any(|a| a.contains("proxy") || a.contains("resolver")));
         assert_eq!(args.last().unwrap(), "https://example.com/");
@@ -612,7 +653,7 @@ mod tests {
 
     #[test]
     fn proxied_environment_blocks_dns_and_webrtc_leaks() {
-        let args = args(Some(4000), false);
+        let args = args(Some(4000), FirstPage::NewTab);
         assert!(args.contains(&"--proxy-server=socks5://127.0.0.1:4000".into()));
         assert!(args.contains(&"--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1".into()));
         let webrtc = "--webrtc-ip-handling-policy=disable_non_proxied_udp";
@@ -621,11 +662,11 @@ mod tests {
 
     #[test]
     fn name_cannot_add_a_flag_and_sandbox_stays_on() {
-        assert!(!args(None, false).contains(&"--no-sandbox".into()));
+        assert!(!args(None, FirstPage::NewTab).contains(&"--no-sandbox".into()));
     }
 
     #[test]
     fn restoring_tabs_does_not_open_the_start_page() {
-        assert_eq!(args(None, true).last().unwrap(), "--restore-last-session");
+        assert_eq!(args(None, FirstPage::Restore).last().unwrap(), "--restore-last-session");
     }
 }
