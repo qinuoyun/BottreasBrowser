@@ -113,6 +113,14 @@ export function createMemoryBackend({
   const slots = new Map<string, Slot>();
   const proxyFaults = new Map<string, ProxyError>();
   const envFaults = new Map<string, EnvFault>();
+  /** 演示数据里写好的出口。代理地址改了之后不再适用。 */
+  const exits = new Map(
+    initial.proxies.flatMap((proxy) =>
+      proxy.last_exit_ip
+        ? [[proxy.id, { ip: proxy.last_exit_ip, country: proxy.last_exit_country ?? "US" }]]
+        : [],
+    ),
+  );
   const listeners = new Set<(event: BackendEvent) => void>();
 
   let kernel: KernelStatus = { state: "ready", version: VERSION, latest: null, progress: null };
@@ -214,7 +222,8 @@ export function createMemoryBackend({
     const latency = Math.round(jitter(380));
     await sleep(latency);
     const fault = proxyFaults.get(id);
-    const exit = fault ? null : fakeExit(proxy);
+    const found = exits.get(id) ?? fakeExit(proxy);
+    const exit = fault ? null : found;
     const current = proxies.get(id);
     if (current) {
       proxies.set(id, {
@@ -225,7 +234,7 @@ export function createMemoryBackend({
       });
     }
     if (fault) throw proxyFailure(fault);
-    return { ...fakeExit(proxy), latency_ms: latency };
+    return { ...found, latency_ms: latency };
   }
 
   async function launch(id: string): Promise<Live> {
@@ -362,6 +371,7 @@ export function createMemoryBackend({
         ...proxyFields(input),
         updated_at: Math.max(current.updated_at + 1, Date.now()),
       };
+      if (proxy.host !== current.host || proxy.port !== current.port) exits.delete(id);
       proxies.set(id, proxy);
       return { ...proxy };
     },

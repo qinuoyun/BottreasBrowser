@@ -119,7 +119,7 @@ export interface Backend {
 }
 ````
 
-- [ ] 写失败测试，覆盖：
+- [x] 写失败测试，覆盖：
   - 启动经过 `starting → running` 且写入 `last_started_at`；停止经过 `stopping → stopped`
   - 代理认证失败时启动拒绝，错误代码 `proxy_auth`，状态回到 `stopped`
   - 运行中改代理后 `restart_required` 为真，重启后为假；改回原代理也为假
@@ -129,9 +129,9 @@ export interface Backend {
   - 钥匙串拒绝访问时，新建带密码的代理失败且不留下记录
   - 内核缺失返回 `kernel_missing`，校验失败返回 `kernel_corrupt`
   - Tauri 实现把每个方法映射到正确的命令名和参数；错误统一转换为 `{ code, message }`；`COMMANDS` 表里的每个名字都写进了 `COMMANDS.md`
-- [ ] 运行 `npm test`，确认失败
-- [ ] 实现，运行 `npm test`，确认通过
-- [ ] 提交 `feat(desktop): add the backend contract with a simulated implementation`
+- [x] 运行 `npm test`，确认失败
+- [x] 实现，运行 `npm test`，确认通过
+- [x] 提交 `feat(desktop): add the backend contract with a simulated implementation`
 
 ### Task 2: 队列、批量操作和代理导入
 
@@ -153,15 +153,15 @@ interface Batch {
 }
 ````
 
-- [ ] 写失败测试，覆盖：
+- [x] 写失败测试，覆盖：
   - 一次启动 8 个，任何时刻 `starting` 不超过 3 个；批量期间再单独启动一个，也不超过 3 个
   - 其中两个失败，其余照常运行，`failed` 里有名称和原因
   - 取消后，未开始的不再启动，已开始的继续完成
   - 解析 `host:port`、`host:port:user:pass`、`user:pass@host:port`、`scheme://user:pass@host:port#名称`、IPv6、百分号编码的密码、空行和注释
   - 端口错误、协议不支持、与已有代理重复、文本内部重复都给出行号和原因，且原因里没有密码
-- [ ] 运行 `npm test`，确认失败
-- [ ] 实现，运行 `npm test`，确认通过
-- [ ] 提交 `feat(desktop): queue environment starts and parse proxy lists`
+- [x] 运行 `npm test`，确认失败
+- [x] 实现，运行 `npm test`，确认通过
+- [x] 提交 `feat(desktop): queue environment starts and parse proxy lists`
 
 ### Task 3: 外壳与环境页
 
@@ -171,30 +171,30 @@ interface Batch {
 - Consumes: Task 2 的 store
 - Produces: `Button`、`Dialog`、`ConfirmDialog`、`Field`、`Page`、`Badge`、`toast()`，供 Task 4 使用
 
-- [ ] 写 Playwright 测试，覆盖：列表显示直连、代理异常、需重启；搜索和各筛选；新建并编辑环境；名称为空时报错并聚焦；批量启动后汇总失败原因并可重试；异常退出后“重新打开”；移入回收站后撤销；只用键盘完成新建
-- [ ] 运行 `npm run test:ui`，确认失败
-- [ ] 实现外壳（顶栏、左侧圆形导航、`Cmd/Ctrl+F` 聚焦搜索）和环境页。已选中但被筛掉的环境不参与批量操作
-- [ ] 运行 `npm run test:ui`，确认通过
-- [ ] 提交 `feat(desktop): manage environments`
+- [x] 写 Playwright 测试，覆盖：列表显示直连、代理异常、需重启；搜索和各筛选；新建并编辑环境；名称为空时报错并聚焦；批量启动后汇总失败原因并可重试；异常退出后“重新打开”；移入回收站后撤销；只用键盘完成新建
+- [x] 运行 `npm run test:ui`，确认失败
+- [x] 实现外壳（顶栏、左侧圆形导航、`Cmd/Ctrl+F` 聚焦搜索）和环境页。已选中但被筛掉的环境不参与批量操作
+- [x] 运行 `npm run test:ui`，确认通过
+- [x] 提交 `feat(desktop): manage environments`
 
 ### Task 4: 代理、回收站、设置
 
 **Files:** Create `src/views/proxies/*`、`src/views/TrashView.tsx`、`src/views/settings/*`、`src/views/DemoPanel.tsx`；Test `tests/proxies.spec.ts`、`tests/trash-settings.spec.ts`
 
-- [ ] 写 Playwright 测试，覆盖：代理增删改；编辑时密码框为空；导入预览不显示密码，错误行标出行号，只导入正确的行；单个和批量检测区分认证失败、连接失败、超时；被使用的代理不能删除并说明原因；恢复环境；彻底删除需确认且取消不删除；开启 API、查看和重新生成令牌；端口被占用的提示；内核缺失提示和重新下载；修改检测服务；主题切换
-- [ ] 运行 `npm run test:ui`，确认失败；实现；再运行，确认通过
-- [ ] 演示面板只在内存后端下出现，用来切换各种故障
-- [ ] 提交 `feat(desktop): manage proxies, trash and settings`
+- [x] 写 Playwright 测试，覆盖：代理增删改；编辑时密码框为空；导入预览不显示密码，错误行标出行号，只导入正确的行；单个和批量检测区分认证失败、连接失败、超时；被使用的代理不能删除并说明原因；恢复环境；彻底删除需确认且取消不删除；开启 API、查看和重新生成令牌；端口被占用的提示；内核缺失提示和重新下载；修改检测服务；主题切换
+- [x] 运行 `npm run test:ui`，确认失败；实现；再运行，确认通过
+- [x] 演示面板只在内存后端下出现，用来切换各种故障
+- [x] 提交 `feat(desktop): manage proxies, trash and settings`
 
 ### Task 5: 接线约定与验收
 
 **Files:** Create `COMMANDS.md`、`README.md`、`tests/layout.spec.ts`
 
-- [ ] 写 `COMMANDS.md`：每个命令的名称、参数、返回值、对应的核心方法、可能的错误代码；事件名称和载荷；错误格式；核心目前没有、需要补充的能力
-- [ ] 写布局测试：浅色、深色、420px 宽下四个页面都没有横向溢出；运行 axe 检查可访问性
-- [ ] 运行 `npm run check`（类型检查、代码检查、单元测试、构建）和 `npm run test:ui`，确认全部通过
-- [ ] 在浏览器里走一遍主要流程并截图
-- [ ] 提交 `docs(desktop): specify the Tauri commands`
+- [x] 写 `COMMANDS.md`：每个命令的名称、参数、返回值、对应的核心方法、可能的错误代码；事件名称和载荷；错误格式；核心目前没有、需要补充的能力
+- [x] 写布局测试：浅色、深色、420px 宽下四个页面都没有横向溢出；运行 axe 检查可访问性
+- [x] 运行 `npm run check`（类型检查、代码检查、单元测试、构建）和 `npm run test:ui`，确认全部通过
+- [x] 在浏览器里走一遍主要流程并截图
+- [x] 提交 `docs(desktop): specify the Tauri commands`
 
 ## 合并后的任务（不在本会话做）
 
@@ -211,3 +211,9 @@ interface Batch {
 - 第 9 节的五个页面、第 10 节的六种失败都有对应任务。磁盘空间不足由内核安装返回 `disk_full`，内存后端可模拟。
 - Task 2～4 用到的名称都在 Task 1、2 的接口里定义。
 - 没有改变设计决定；新增的错误代码和命令是接线约定，写在 `COMMANDS.md` 中供合并时核对。
+
+## 执行记录
+
+- 内核状态没有用 `installing`，改为 `progress` 不为空表示正在安装：升级期间旧内核仍然可用。
+- Playwright 固定在 1.65.2，因为本机已有对应的 Chromium。WebKit 用本机的 2336 版通过 `WEBKIT_PATH` 指定，没有下载新浏览器。
+- 已与 `claude/core-api-796f28` 分支上的 `model.rs`、`manager.rs`、`error.rs`、`check.rs` 核对，字段、状态和错误代码一致。

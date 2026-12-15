@@ -143,7 +143,8 @@ test("异常退出后重新打开", async ({ page }) => {
 test("代理中途断开时显示异常，环境不停止，也不提示直连", async ({ page }) => {
   await simulate(page, (panel) => panel.getByLabel("代理 德国").selectOption("connect"));
   const row = envRow(page, "木里家居 德国站");
-  await expect(row).toContainText("代理异常：连接不上代理");
+  await expect(row).toContainText("代理异常");
+  await expect(row).toContainText("连接不上代理：连接被拒绝");
   await expect(row).toContainText("运行中");
   await page.getByLabel("按状态筛选").selectOption("attention");
   await expect(page.getByTestId("env-row")).toHaveCount(2);

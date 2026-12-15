@@ -89,11 +89,12 @@ export function EnvItem({
         )}
       </div>
       <div role="cell" className="cell-state stack">
-        <span>
+        <span className="badges">
           <Badge tone={tone}>{label}</Badge>
+          {env.proxy_error ? <Badge tone="danger">代理异常</Badge> : null}
         </span>
         {env.proxy_error ? (
-          <small className="text-danger">代理异常：{proxyErrorText(env.proxy_error)}</small>
+          <small className="text-danger">{proxyErrorText(env.proxy_error)}</small>
         ) : null}
         {env.restart_required ? (
           <small className="text-warn">
@@ -115,7 +116,7 @@ export function EnvItem({
         ) : (
           <Button
             size="sm"
-            variant="primary"
+            variant={state === "crashed" ? "primary" : "secondary"}
             disabled={!idle}
             aria-label={`${state === "crashed" ? "重新打开" : "启动"} ${env.name}`}
             onClick={onStart}
