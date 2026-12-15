@@ -90,6 +90,21 @@ jobs:
 
       - name: 下载要接着编译的编译树
         if: inputs.resume_run != ''
+        continue-on-error: true # 由下一步核对
+        uses: actions/download-artifact@v4
+        with:
+          name: kernel-state-${{ inputs.platform }}-${{ inputs.resume_part }}
+          path: ${{ runner.temp }}/kernel-state
+          run-id: ${{ inputs.resume_run }}
+          github-token: ${{ github.token }}
+
+      - name: 核对编译树
+        if: inputs.resume_run != ''
+        id: download
+        run: kernel/scripts/build.sh check-state
+
+      - name: 重新下载编译树
+        if: inputs.resume_run != '' && steps.download.outputs.state == 'incomplete'
         uses: actions/download-artifact@v4
         with:
           name: kernel-state-${{ inputs.platform }}-${{ inputs.resume_part }}
@@ -169,6 +184,18 @@ jobs:
       - *python
       - *prepare
       - name: 下载上一段的编译树
+        continue-on-error: true # 由下一步核对
+        uses: actions/download-artifact@v4
+        with:
+          name: kernel-state-${{ inputs.platform }}-${{ env.PREVIOUS }}
+          path: ${{ runner.temp }}/kernel-state
+
+      - name: 核对编译树
+        id: download
+        run: kernel/scripts/build.sh check-state
+
+      - name: 重新下载编译树
+        if: steps.download.outputs.state == 'incomplete'
         uses: actions/download-artifact@v4
         with:
           name: kernel-state-${{ inputs.platform }}-${{ env.PREVIOUS }}

@@ -4,6 +4,7 @@
 #
 #   prepare                 选定 Xcode 或工作盘，清理托管机磁盘
 #   fetch                   取源码、打补丁、生成构建文件（第一段）
+#   check-state             核对下载的编译树，不完整就删掉，供工作流重新下载
 #   restore                 还原上一段打包的编译树（后续各段）
 #   build                   运行 ninja，到时间就停
 #   package                 取出未签名的产物，交给 sign-macos.sh、
@@ -388,6 +389,17 @@ save() {
   du -sh "$STATE_DIR"
 }
 
+# download-artifact 断线时可能只写出一部分文件，却报告成功。
+check_state() {
+  local state=complete
+  if ! (cd "$STATE_DIR" && sha256 -c SHA256SUMS); then
+    state=incomplete
+    echo "::warning::编译树没有下载完整，重新下载。"
+    rm -rf "$STATE_DIR"
+  fi
+  output "state=$state"
+}
+
 restore() {
   local tar=tar part rc=0 errors
   if command -v gtar > /dev/null; then tar=gtar; fi
@@ -463,9 +475,10 @@ run_stage() {
 
 case "${1:-}" in
   prepare | fetch | restore | build | package | save) run_stage "$1" ;;
+  check-state) check_state ;;
   drop-artifacts) drop_artifacts "${2:-}" ;;
   *)
-    echo "用法：$0 prepare|fetch|restore|build|package|save|drop-artifacts <名称>" >&2
+    echo "用法：$0 prepare|fetch|check-state|restore|build|package|save|drop-artifacts <名称>" >&2
     exit 2
     ;;
 esac

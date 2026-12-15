@@ -130,6 +130,25 @@ class BuildTest(ShellTest):
         part.write_bytes(part.read_bytes()[:-1] + b"!")
         self.assertNotEqual(self.run_script("build.sh", "restore").returncode, 0)
 
+    @unittest.skipUnless(shutil.which("zstd"), "需要 zstd")
+    def test_check_state(self):
+        state, output = self.dir / "temp/kernel-state", self.dir / "output"
+
+        def check():
+            output.write_text("")
+            result = self.run_script("build.sh", "check-state", GITHUB_OUTPUT=str(output))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return output.read_text().strip()
+
+        self.run_script("build.sh", "save")
+        self.assertEqual(check(), "state=complete")
+        self.assertTrue(state.exists())
+        next(state.glob("*.part-*")).unlink()
+        self.assertEqual(check(), "state=incomplete")
+        self.assertFalse(state.exists())
+        # 下载步骤什么都没有写出来。
+        self.assertEqual(check(), "state=incomplete")
+
 
 class StyleTest(unittest.TestCase):
     def test_variables_before_chinese_text_have_braces(self):
