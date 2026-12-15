@@ -251,6 +251,12 @@ impl Store {
         self.conn().execute(sql, [key, value])?;
         Ok(())
     }
+
+    /// 恢复默认。本来就没有也算成功。
+    pub fn delete_setting(&self, key: &str) -> Result<()> {
+        self.conn().execute("DELETE FROM settings WHERE key = ?1", [key])?;
+        Ok(())
+    }
 }
 
 fn found(changed: usize, what: &'static str) -> Result<()> {

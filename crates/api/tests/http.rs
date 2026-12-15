@@ -9,8 +9,10 @@ use bottreas_api::{Server, serve};
 use bottreas_core::manager::{Config, Manager};
 use bottreas_core::process::Kernel;
 use bottreas_core::secrets::MemoryStore;
+use futures_util::StreamExt;
 use reqwest::{Client, Method, StatusCode};
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 struct Fixture {
     server: Server,
@@ -26,8 +28,9 @@ impl Fixture {
     async fn with_kernel(executable: PathBuf) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let secrets = Arc::new(MemoryStore::default());
-        let kernel = Kernel { executable, major: 1, extra_args: vec![] };
-        let config = Config { data_dir: dir.path().into(), kernel, secrets: secrets.clone() };
+        let kernel = Kernel { executable, version: "1.0".into(), major: 1, extra_args: vec![] };
+        let config =
+            Config { data_dir: dir.path().into(), kernel: Some(kernel), secrets: secrets.clone() };
         let server = serve(Manager::open(config).unwrap(), secrets, 0).await.unwrap();
         Self { server, client: Client::new(), _dir: dir }
     }
@@ -125,7 +128,6 @@ async fn proxy_crud_never_returns_the_password() {
 #[tokio::test]
 async fn errors_share_one_shape() {
     let f = Fixture::new().await;
-    let huge = json!({"name": "a".repeat(3 * 1024 * 1024)});
     let cases = [
         (Method::GET, "/v1/nope", Value::Null, StatusCode::NOT_FOUND, "not_found"),
         (Method::GET, "/v1/environments/nope", Value::Null, StatusCode::NOT_FOUND, "not_found"),
@@ -141,13 +143,32 @@ async fn errors_share_one_shape() {
             "invalid",
         ),
         (Method::GET, "/v1/environments/%FF", Value::Null, StatusCode::BAD_REQUEST, "invalid"),
-        (Method::POST, "/v1/environments", huge, StatusCode::PAYLOAD_TOO_LARGE, "invalid"),
     ];
     for (method, path, body, status, code) in cases {
         let (actual, answer) = f.call(method, path, body).await;
         assert_eq!((actual, answer["error"]["code"].as_str()), (status, Some(code)), "{path}");
         assert!(answer["error"]["message"].is_string());
     }
+}
+
+#[tokio::test]
+async fn an_oversized_body_is_refused() {
+    let f = Fixture::new().await;
+    let port = f.server.port();
+    let mut connection = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    // 声明 3 MB，只发到刚超过 2 MB 的上限：多发的没人读，连接可能在读到回答之前就被重置。
+    let head = format!(
+        "POST /v1/environments HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+         Authorization: Bearer {}\r\nContent-Length: 3145728\r\n\r\n",
+        f.server.token()
+    );
+    connection.write_all(head.as_bytes()).await.unwrap();
+    connection.write_all(&vec![b'a'; 2 * 1024 * 1024 + 1]).await.unwrap();
+    let mut buffer = [0; 1024];
+    let read = connection.read(&mut buffer).await.unwrap();
+    let answer = String::from_utf8_lossy(&buffer[..read]);
+    assert!(answer.starts_with("HTTP/1.1 413"), "{answer}");
+    assert!(answer.contains(r#""code":"invalid""#), "{answer}");
 }
 
 /// 只会应答调试命令的假内核；建立调试会话要半秒，好在中途断开。
@@ -161,8 +182,8 @@ while IFS= read -r -d '' message <&3; do
 done
 "#;
 
-#[tokio::test]
-async fn leaving_during_the_cdp_handshake_frees_the_slot() {
+/// 返回环境的接口路径和调试地址。
+async fn with_running_environment() -> (Fixture, String, String) {
     let dir = tempfile::tempdir().unwrap();
     let kernel = dir.path().join("kernel");
     std::fs::write(&kernel, SLOW_KERNEL).unwrap();
@@ -172,15 +193,21 @@ async fn leaving_during_the_cdp_handshake_frees_the_slot() {
     let path = format!("/v1/environments/{}", env["id"].as_str().unwrap());
     let (status, started) = f.call(Method::POST, &format!("{path}/start"), Value::Null).await;
     assert_eq!(status, StatusCode::OK, "{started}");
-    let url = started["cdp_url"].as_str().unwrap();
+    let url = started["cdp_url"].as_str().unwrap().to_string();
+    (f, path, url)
+}
 
-    let first = tokio_tungstenite::connect_async(url);
+#[tokio::test]
+async fn leaving_during_the_cdp_handshake_frees_the_slot() {
+    let (f, path, url) = with_running_environment().await;
+
+    let first = tokio_tungstenite::connect_async(&url);
     assert!(tokio::time::timeout(Duration::from_millis(200), first).await.is_err());
 
     // 会话建好后才能释放，所以给一点时间。
     let mut connected = false;
     for _ in 0..30 {
-        if tokio_tungstenite::connect_async(url).await.is_ok() {
+        if tokio_tungstenite::connect_async(&url).await.is_ok() {
             connected = true;
             break;
         }
@@ -188,4 +215,25 @@ async fn leaving_during_the_cdp_handshake_frees_the_slot() {
     }
     assert!(connected, "调试名额没有释放");
     f.call(Method::POST, &format!("{path}/stop"), Value::Null).await;
+}
+
+#[tokio::test]
+async fn closing_the_server_disconnects_debugging_clients() {
+    let (f, _, url) = with_running_environment().await;
+    let (mut client, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    drop(f.server);
+    let ended = tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(Ok(_)) = client.next().await {}
+    });
+    assert!(ended.await.is_ok(), "API 关闭后调试连接还在");
+}
+
+#[tokio::test]
+async fn a_taken_port_is_reported_as_such() {
+    let f = Fixture::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(MemoryStore::default());
+    let config = Config { data_dir: dir.path().into(), kernel: None, secrets: secrets.clone() };
+    let result = serve(Manager::open(config).unwrap(), secrets, f.server.port()).await;
+    assert_eq!(result.err().unwrap().code(), "port_in_use");
 }

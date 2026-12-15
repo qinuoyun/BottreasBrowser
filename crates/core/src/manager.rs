@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -23,6 +24,7 @@ use crate::{Error, ProxyError, Result};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
+const CHECK_URL_KEY: &str = "check_url";
 const TRASH_KEEP_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
@@ -49,7 +51,8 @@ pub struct EnvView {
 
 pub struct Config {
     pub data_dir: PathBuf,
-    pub kernel: Kernel,
+    /// 没有内核时也能管理环境，只是不能启动。
+    pub kernel: Option<Kernel>,
     pub secrets: Arc<dyn SecretStore>,
 }
 
@@ -57,8 +60,10 @@ pub struct Manager {
     pub store: Store,
     secrets: Arc<dyn SecretStore>,
     data_dir: PathBuf,
-    kernel: Kernel,
+    kernel: Option<Kernel>,
     slots: Mutex<HashMap<String, Slot>>,
+    /// 正在退出，不再接受启动。只在持有 `slots` 时读写。
+    closing: AtomicBool,
     changes: broadcast::Sender<String>,
     /// 持有期间，另一个主控打不开同一份数据。
     _lock: File,
@@ -97,11 +102,16 @@ impl Manager {
             data_dir: config.data_dir,
             kernel: config.kernel,
             slots: Mutex::default(),
+            closing: AtomicBool::new(false),
             changes: broadcast::channel(256).0,
             _lock: lock,
         };
         manager.kill_leftovers()?;
         Ok(Arc::new(manager))
+    }
+
+    pub fn kernel(&self) -> Option<&Kernel> {
+        self.kernel.as_ref()
     }
 
     /// 环境状态变化时收到它的 id。
@@ -233,25 +243,45 @@ impl Manager {
     }
 
     pub async fn check_proxy(&self, id: &str) -> Result<CheckResult> {
-        let forwarder = self.forward(&self.store.proxy(id)?).await?;
+        let forwarder = self.forward_saved(&self.store.proxy(id)?).await?;
         self.check_exit(id, &forwarder).await
     }
 
-    async fn forward(&self, proxy: &Proxy) -> Result<Forwarder> {
-        Forwarder::start(Upstream {
-            scheme: proxy.input.scheme,
-            host: proxy.input.host.clone(),
-            port: proxy.input.port,
-            username: proxy.input.username.clone(),
-            password: self.secrets.get(&proxy_key(&proxy.id))?,
-            tls: default_tls(),
-        })
-        .await
+    /// 检测还没保存的填写内容，不写入任何记录。
+    /// `id` 是正在编辑的代理：没有填新密码时用它已保存的密码。
+    pub async fn test_proxy(&self, input: &ProxyInput, id: Option<&str>) -> Result<CheckResult> {
+        input.validate()?;
+        if let Some(id) = id {
+            self.store.proxy(id)?;
+        }
+        let password = match (input.password.as_deref(), id) {
+            (None, Some(id)) => self.secrets.get(&proxy_key(id))?,
+            (password, _) => password.filter(|p| !p.is_empty()).map(String::from),
+        };
+        let forwarder = forward(input, password).await?;
+        check(&forwarder, &self.check_url()?).await
+    }
+
+    pub fn check_url(&self) -> Result<String> {
+        Ok(self.store.setting(CHECK_URL_KEY)?.unwrap_or_else(|| DEFAULT_CHECK_URL.into()))
+    }
+
+    /// `None` 恢复默认。
+    pub fn set_check_url(&self, url: Option<&str>) -> Result<()> {
+        let Some(url) = url else { return self.store.delete_setting(CHECK_URL_KEY) };
+        let valid = reqwest::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https"));
+        if !valid {
+            return Err(Error::Invalid("检测地址只支持 http 和 https".into()));
+        }
+        self.store.set_setting(CHECK_URL_KEY, url)
+    }
+
+    async fn forward_saved(&self, proxy: &Proxy) -> Result<Forwarder> {
+        forward(&proxy.input, self.secrets.get(&proxy_key(&proxy.id))?).await
     }
 
     async fn check_exit(&self, id: &str, forwarder: &Forwarder) -> Result<CheckResult> {
-        let url = self.store.setting("check_url")?;
-        let result = check(forwarder, url.as_deref().unwrap_or(DEFAULT_CHECK_URL)).await;
+        let result = check(forwarder, &self.check_url()?).await;
         let found = result.as_ref().ok();
         self.store.record_check(
             id,
@@ -267,6 +297,9 @@ impl Manager {
     pub async fn start(self: &Arc<Self>, id: &str) -> Result<()> {
         let (restore_tabs, cancel) = {
             let mut slots = self.slots();
+            if self.closing.load(Ordering::Relaxed) {
+                return Err(Error::Conflict("应用正在退出".into()));
+            }
             let env = self.store.environment(id)?;
             if env.deleted_at.is_some() {
                 return Err(Error::Conflict("环境在回收站里，请先恢复".into()));
@@ -298,8 +331,9 @@ impl Manager {
     }
 
     async fn launch(self: &Arc<Self>, id: &str, restore_tabs: bool, cancel: &Notify) -> Result<()> {
+        let kernel = self.kernel.as_ref().ok_or(Error::KernelMissing)?;
         let env = self.store.environment(id)?;
-        if env.kernel_major.is_some_and(|used| used > self.kernel.major) {
+        if env.kernel_major.is_some_and(|used| used > kernel.major) {
             return Err(Error::Conflict("这个环境用过更新的内核，不能用旧内核打开".into()));
         }
         let dir = self.env_dir(id);
@@ -311,7 +345,7 @@ impl Manager {
         let proxy = env.input.proxy_id.as_deref().map(|id| self.store.proxy(id)).transpose()?;
         let forwarder = match &proxy {
             Some(proxy) => {
-                let forwarder = self.forward(proxy).await?;
+                let forwarder = self.forward_saved(proxy).await?;
                 // 检测可能要等十几秒，退出应用时不等它。
                 tokio::select! {
                     checked = self.check_exit(&proxy.id, &forwarder) => checked?,
@@ -325,8 +359,8 @@ impl Manager {
         };
 
         let port = forwarder.as_ref().map(Forwarder::port);
-        let args = arguments(&env, &dir, port, restore_tabs, &self.kernel.extra_args);
-        let (mut child, cdp) = process::spawn(&self.kernel, &args)?;
+        let args = arguments(&env, &dir, port, restore_tabs, &kernel.extra_args);
+        let (mut child, cdp) = process::spawn(kernel, &args)?;
         let pid = child.id().ok_or_else(|| Error::Browser("浏览器启动后立即退出".into()))?;
         let ready = timeout(READY_TIMEOUT, async {
             loop {
@@ -343,7 +377,7 @@ impl Manager {
         })
         .await
         .unwrap_or_else(|_| Err(Error::Browser("浏览器 30 秒内没有就绪".into())))
-        .and_then(|()| self.store.mark_started(id, self.kernel.major));
+        .and_then(|()| self.store.mark_started(id, kernel.major));
         if let Err(error) = ready {
             process::kill_group(pid);
             let _ = child.wait().await;
@@ -408,9 +442,13 @@ impl Manager {
         Ok(())
     }
 
-    /// 同时停止所有环境，包括正在启动的。退出应用前调用。
+    /// 同时停止所有环境，包括正在启动的。退出应用前调用，之后不能再启动环境。
     pub async fn stop_all(self: &Arc<Self>) {
-        let ids: Vec<String> = self.slots().keys().cloned().collect();
+        let ids: Vec<String> = {
+            let slots = self.slots();
+            self.closing.store(true, Ordering::Relaxed);
+            slots.keys().cloned().collect()
+        };
         let mut tasks = tokio::task::JoinSet::new();
         for id in ids {
             let manager = self.clone();
@@ -438,6 +476,12 @@ impl Manager {
         }
     }
 
+    /// 有环境没停下来，退出前要先问用户。
+    pub fn busy(&self) -> bool {
+        let idle = [RunState::Stopped, RunState::Crashed];
+        self.slots().values().any(|slot| !idle.contains(&slot.state))
+    }
+
     /// 运行中环境的 CDP 票据。每次启动都会换。
     pub fn ticket(&self, id: &str) -> Option<String> {
         self.slots().get(id)?.live.as_ref().map(|live| live.ticket.clone())
@@ -460,6 +504,18 @@ impl Manager {
         }
         Ok(())
     }
+}
+
+async fn forward(input: &ProxyInput, password: Option<String>) -> Result<Forwarder> {
+    Forwarder::start(Upstream {
+        scheme: input.scheme,
+        host: input.host.clone(),
+        port: input.port,
+        username: input.username.clone(),
+        password,
+        tls: default_tls(),
+    })
+    .await
 }
 
 fn arguments(

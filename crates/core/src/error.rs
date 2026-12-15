@@ -26,6 +26,12 @@ pub enum Error {
     Proxy(#[from] ProxyError),
     #[error("{0}")]
     Browser(String),
+    #[error("还没有安装浏览器内核")]
+    KernelMissing,
+    #[error("下载失败：{0}")]
+    Network(String),
+    #[error("端口 {0} 已被其他程序占用")]
+    PortInUse(u16),
     #[error("无法访问系统钥匙串：{0}")]
     Secret(String),
     #[error("数据库错误：{0}")]
@@ -46,6 +52,9 @@ impl Error {
             Error::Proxy(ProxyError::Timeout) => "proxy_timeout",
             Error::Proxy(ProxyError::Refused(_)) => "proxy_refused",
             Error::Browser(_) => "browser",
+            Error::KernelMissing => "kernel_missing",
+            Error::Network(_) => "network",
+            Error::PortInUse(_) => "port_in_use",
             Error::Secret(_) => "secret",
             Error::Db(_) => "database",
             Error::Io(_) => "io",

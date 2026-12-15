@@ -9,6 +9,7 @@ use bottreas_core::cdp::Cdp;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::watch;
 
 use crate::Api;
 use crate::error::ApiError;
@@ -44,7 +45,7 @@ pub async fn connect(
     Ok(upgrade
         .max_message_size(MAX_MESSAGE)
         .max_frame_size(MAX_MESSAGE)
-        .on_upgrade(move |socket| run(socket, session)))
+        .on_upgrade(move |socket| run(socket, session, api.open)))
 }
 
 /// 占用着环境唯一的调试名额。无论怎样结束，丢弃它都会归还名额。
@@ -70,10 +71,12 @@ impl Drop for Session {
     }
 }
 
-async fn run(socket: WebSocket, mut session: Session) {
+async fn run(socket: WebSocket, mut session: Session, mut open: watch::Receiver<()>) {
     let (mut sink, mut stream) = socket.split();
     loop {
         tokio::select! {
+            // 从不发送消息，有结果就说明 API 关闭了。
+            _ = open.changed() => break,
             message = session.messages.recv() => match message {
                 Some(text) => if sink.send(Message::Text(text.into())).await.is_err() { break },
                 // 浏览器退出了。

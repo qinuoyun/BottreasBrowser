@@ -16,6 +16,8 @@ use crate::{Error, Result};
 #[derive(Debug, Clone)]
 pub struct Kernel {
     pub executable: PathBuf,
+    /// 完整版本号，只用来显示。
+    pub version: String,
     pub major: u32,
     /// 每次启动都附加的参数。正式应用留空，测试用它加 `--headless=new`。
     pub extra_args: Vec<String>,
@@ -28,12 +30,12 @@ impl Kernel {
         let output =
             StdCommand::new(executable).arg("--version").output().map_err(|_| unusable())?;
         // 形如 "Google Chrome for Testing 159.0.8154.6"
-        let major = String::from_utf8_lossy(&output.stdout)
+        let (version, major) = String::from_utf8_lossy(&output.stdout)
             .split_whitespace()
             .filter(|word| word.contains('.'))
-            .find_map(|word| word.split('.').next()?.parse().ok())
+            .find_map(|word| Some((word.to_string(), word.split('.').next()?.parse().ok()?)))
             .ok_or_else(unusable)?;
-        Ok(Self { executable: executable.into(), major, extra_args })
+        Ok(Self { executable: executable.into(), version, major, extra_args })
     }
 }
 
