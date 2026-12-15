@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::json;
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{Notify, broadcast, watch};
 use tokio::time::timeout;
 use uuid::Uuid;
 
@@ -68,6 +68,8 @@ pub struct Manager {
 struct Slot {
     state: RunState,
     live: Option<Live>,
+    /// 退出应用时用它放弃还没开浏览器的启动。
+    cancel: Arc<Notify>,
 }
 
 struct Live {
@@ -263,7 +265,7 @@ impl Manager {
 
     /// 启动环境，等它就绪。已在运行则直接返回。
     pub async fn start(self: &Arc<Self>, id: &str) -> Result<()> {
-        let restore_tabs = {
+        let (restore_tabs, cancel) = {
             let mut slots = self.slots();
             let env = self.store.environment(id)?;
             if env.deleted_at.is_some() {
@@ -278,13 +280,14 @@ impl Manager {
             }
             let crashed = slot.state == RunState::Crashed;
             slot.state = RunState::Starting;
-            crashed
+            slot.cancel = Arc::default();
+            (crashed, slot.cancel.clone())
         };
         self.changed(id);
         // 放进独立任务：调用方中途放弃（例如断开 HTTP 请求）时，状态不会卡在启动中。
         let (manager, id) = (self.clone(), id.to_string());
         let task = tokio::spawn(async move {
-            let result = manager.launch(&id, restore_tabs).await;
+            let result = manager.launch(&id, restore_tabs, &cancel).await;
             if result.is_err() {
                 manager.slots().insert(id.clone(), Slot::default());
             }
@@ -294,7 +297,7 @@ impl Manager {
         task.await.map_err(|e| Error::Browser(e.to_string()))?
     }
 
-    async fn launch(self: &Arc<Self>, id: &str, restore_tabs: bool) -> Result<()> {
+    async fn launch(self: &Arc<Self>, id: &str, restore_tabs: bool, cancel: &Notify) -> Result<()> {
         let env = self.store.environment(id)?;
         if env.kernel_major.is_some_and(|used| used > self.kernel.major) {
             return Err(Error::Conflict("这个环境用过更新的内核，不能用旧内核打开".into()));
@@ -309,7 +312,13 @@ impl Manager {
         let forwarder = match &proxy {
             Some(proxy) => {
                 let forwarder = self.forward(proxy).await?;
-                self.check_exit(&proxy.id, &forwarder).await?;
+                // 检测可能要等十几秒，退出应用时不等它。
+                tokio::select! {
+                    checked = self.check_exit(&proxy.id, &forwarder) => checked?,
+                    _ = cancel.notified() => {
+                        return Err(Error::Conflict("启动已取消".into()));
+                    }
+                };
                 Some(forwarder)
             }
             None => None,
@@ -350,7 +359,10 @@ impl Manager {
             proxy: proxy.map(|p| (p.id, p.updated_at)),
             exited,
         };
-        self.slots().insert(id.into(), Slot { state: RunState::Running, live: Some(live) });
+        self.slots().insert(
+            id.into(),
+            Slot { state: RunState::Running, live: Some(live), ..Default::default() },
+        );
 
         let (manager, id) = (self.clone(), id.to_string());
         tokio::spawn(async move {
@@ -396,15 +408,34 @@ impl Manager {
         Ok(())
     }
 
-    /// 同时停止所有环境。退出应用前调用。
+    /// 同时停止所有环境，包括正在启动的。退出应用前调用。
     pub async fn stop_all(self: &Arc<Self>) {
         let ids: Vec<String> = self.slots().keys().cloned().collect();
         let mut tasks = tokio::task::JoinSet::new();
         for id in ids {
             let manager = self.clone();
-            tasks.spawn(async move { manager.stop(&id).await });
+            tasks.spawn(async move {
+                manager.settle(&id).await;
+                manager.stop(&id).await
+            });
         }
         tasks.join_all().await;
+    }
+
+    /// 等正在进行的启动有结果。还在检测代理的直接放弃；浏览器已打开的等它就绪，
+    /// 之后才能正常关闭，不丢登录数据。
+    async fn settle(&self, id: &str) {
+        // 先订阅再看状态，不会漏掉中间的变化。
+        let mut changes = self.subscribe();
+        loop {
+            match self.slots().get(id) {
+                Some(slot) if slot.state == RunState::Starting => slot.cancel.notify_one(),
+                _ => return,
+            }
+            if let Err(broadcast::error::RecvError::Closed) = changes.recv().await {
+                return;
+            }
+        }
     }
 
     /// 运行中环境的 CDP 票据。每次启动都会换。

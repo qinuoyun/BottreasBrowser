@@ -152,3 +152,42 @@ async fn only_one_manager_per_data_directory() {
     assert_eq!(Manager::open(config).err().unwrap().code(), "conflict");
     drop(first);
 }
+
+async fn start_in_background(manager: &Arc<Manager>, id: &str) {
+    let (background, env) = (manager.clone(), id.to_string());
+    tokio::spawn(async move { background.start(&env).await });
+    wait_state(manager, id, RunState::Starting).await;
+}
+
+#[tokio::test]
+async fn stop_all_also_stops_an_environment_that_is_still_starting() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = manager(dir.path());
+    let id = manager.create_environment(&EnvInput::named("a")).unwrap().env.id;
+    start_in_background(&manager, &id).await;
+    manager.stop_all().await;
+    assert_eq!(manager.environment(&id).unwrap().state, RunState::Stopped);
+    assert_eq!(owner(&dir.path().join("envs").join(&id)), None);
+}
+
+#[tokio::test]
+async fn stop_all_does_not_wait_for_a_silent_proxy() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = manager(dir.path());
+    // 能连上，但从不回应；代理自己的超时是 15 秒。
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let input = ProxyInput {
+        name: "p".into(),
+        scheme: Scheme::Socks5,
+        host: "127.0.0.1".into(),
+        port: silent.local_addr().unwrap().port(),
+        username: None,
+        password: None,
+    };
+    let mut env = EnvInput::named("a");
+    env.proxy_id = Some(manager.create_proxy(&input).unwrap().id);
+    let id = manager.create_environment(&env).unwrap().env.id;
+    start_in_background(&manager, &id).await;
+    tokio::time::timeout(Duration::from_secs(3), manager.stop_all()).await.unwrap();
+    assert_eq!(manager.environment(&id).unwrap().state, RunState::Stopped);
+}
