@@ -91,7 +91,8 @@ sha256() {
 
 prepare() {
   # 会删除 Xcode、SDK 和工具缓存，只能在用完即弃的托管机上运行。
-  [[ "${GITHUB_ACTIONS:-}" == true ]] || fail "prepare 会删除系统里的工具，只能在 GitHub 托管机上运行。"
+  # 不能只看 GITHUB_ACTIONS：Gitea 等的 runner 和自托管机器也会设置它。
+  [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]] || fail "prepare 会删除系统里的工具，只能在 GitHub 托管机上运行。"
   echo "磁盘：$(disk)"
   if $IS_WINDOWS; then
     free_disk_windows

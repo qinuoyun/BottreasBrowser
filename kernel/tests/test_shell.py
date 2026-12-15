@@ -87,10 +87,21 @@ class BuildTest(ShellTest):
         self.assertEqual(self.build(-10).returncode, 0)
         self.assertEqual(self.output.read_text(), "status=running\n")
 
-    def test_prepare_refuses_to_run_locally(self):
-        result = self.run_script("build.sh", "prepare", GITHUB_ACTIONS="")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("托管机", result.stderr + result.stdout)
+    def test_prepare_only_runs_on_github_hosted(self):
+        # 换掉会删东西的命令：就算检查失效，测试也不能动到本机。
+        stubs = self.dir / "stubs"
+        stubs.mkdir()
+        for name in ("rm", "sudo", "xcrun", "xcode-select", "xcodebuild", "mdutil"):
+            (stubs / name).write_text(f'#!/bin/bash\necho {name} >> "{self.dir}/called"\n')
+            (stubs / name).chmod(0o755)
+        path = f"{stubs}{os.pathsep}{os.environ['PATH']}"
+        for actions, environment in (("", ""), ("true", ""), ("true", "self-hosted")):
+            with self.subTest(actions=actions, environment=environment):
+                result = self.run_script("build.sh", "prepare", PATH=path,
+                                         GITHUB_ACTIONS=actions, RUNNER_ENVIRONMENT=environment)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("托管机", result.stderr + result.stdout)
+                self.assertFalse((self.dir / "called").exists())
 
     @unittest.skipUnless(shutil.which("zstd"), "需要 zstd")
     def test_save_and_restore(self):

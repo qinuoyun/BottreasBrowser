@@ -52,7 +52,7 @@ python3 kernel/scripts/kernel.py verify-patches
 
 最后一条会从 chromium.googlesource.com 下载补丁涉及的源文件，其他命令见 `kernel.py --help`。
 
-`build.sh prepare` 会删除机器上的 Xcode 和各种工具，只能在 GitHub 托管机上运行，脚本会拒绝在本机执行。
+`build.sh prepare` 会删除机器上的 Xcode 和各种工具，只能在 GitHub 托管机上运行；在本机、自托管机器和 Gitea runner 上，脚本会拒绝执行。
 
 ## 第一次编译前的准备
 
