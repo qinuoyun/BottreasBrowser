@@ -201,7 +201,7 @@ export function EnvDialog({
             />
           )}
         </Field>
-        <Field label="启动页" hint="留空则打开新标签页。" error={errorOf("start_url")}>
+        <Field label="启动页" hint="留空则打开环境首页，显示出口 IP 和环境信息。" error={errorOf("start_url")}>
           {(control) => (
             <input
               {...control}

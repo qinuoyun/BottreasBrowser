@@ -106,7 +106,9 @@ function CheckService({
       <div className="settings__head">
         <div>
           <h2 id="settings-check">代理检测服务</h2>
-          <p>通过代理访问这个地址，查出口 IP 和国家。请求里不带环境和账号信息。</p>
+          <p>
+            查出口 IP 和国家，请求里不带环境和账号信息。直连环境的首页也会访问它，并要求它允许网页跨域读取。
+          </p>
         </div>
       </div>
       <form
