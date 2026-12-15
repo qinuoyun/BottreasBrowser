@@ -3,8 +3,8 @@
 以 Extended Stable 为基线、带少量补丁的完整 Chromium。设计见
 [多账号环境设计](../docs/superpowers/specs/2026-12-14-multi-env-browser-design.md) 第 8 节。
 
-> **还没有编译出过可运行的浏览器。** 补丁能应用到基线源码，脚本逻辑有测试。macOS 的 `gn gen` 已在 CI 上通过（2026-12-15），
-> 编译还没有完成过；Windows 和 Linux 连 `gn gen` 也没有运行过。第一次编译很可能需要修正补丁或脚本。
+> **还没有验证过任何平台的浏览器能运行。** 补丁能应用到基线源码，脚本逻辑有测试。截至 2026-12-15，Linux 已在 CI 上编译完成，
+> 但还没有打包和运行过；macOS 和 Windows 通过了 `gn gen`，还在编译。
 
 支持 `macos-arm64`、`windows-x64` 和 `linux-x64`，三者用同一个源码标签和同一组补丁。Mac Intel 和 Linux arm64 还没有支持。
 
@@ -80,6 +80,9 @@ python3 kernel/scripts/kernel.py verify-patches
 
 某一段失败时用 “Re-run failed jobs”。需要改脚本再继续的，填写 `resume_run` 和 `resume_part` 接着编译树编译；
 编译树只保留 7 天。**接着编译不会重新应用补丁、图标或 GN 参数**，改了这些要重新取源码。
+
+编译完成、只有打包或签名失败时，修好后填写 `package_run`（那次运行的 ID）重新打包，不用再编译。未签名产物保留 30 天。
+测试编译不检查图标是否齐全，所以不要拿它的产物做正式签名。
 
 ## 发布后不能再改的名称
 

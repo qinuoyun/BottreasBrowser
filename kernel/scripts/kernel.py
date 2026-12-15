@@ -8,7 +8,7 @@ import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
-from bottreas_kernel import KERNEL_DIR, PLATFORMS, branding, gnargs, patches, source, strings
+from bottreas_kernel import KERNEL_DIR, PLATFORMS, branding, gnargs, patches, source, strings, version
 from bottreas_kernel.version import API_PLATFORMS, Version, latest
 
 
@@ -74,9 +74,7 @@ def apply_branding(args: argparse.Namespace) -> None:
 
 
 def package_name(args: argparse.Namespace) -> None:
-    from bottreas_kernel import manifest
-
-    print(manifest.package_name(str(current()), args.build, args.platform))
+    print(version.package_name(str(current()), args.build, args.platform))
 
 
 def keygen(args: argparse.Namespace) -> None:

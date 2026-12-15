@@ -39,8 +39,9 @@ env:
   PLATFORM: ${{ inputs.platform }}
   # 镜像里没有这个版本时，用镜像默认的 Xcode。
   XCODE_VERSION: "26.5"
-  # 任务最多 360 分钟。300 分钟时停止编译，留出打包和上传的时间。
-  BUILD_UNTIL_MINUTE: "300"
+  # 任务最多 360 分钟。到这个时间停止编译，留出打包和上传的时间。
+  # Windows 打包一棵编译树要 55 分钟左右，其他平台约 15 分钟。
+  BUILD_UNTIL_MINUTE: ${{ inputs.platform == 'windows-x64' && '270' || '300' }}
   # 下面最后一段的编号。到这一段还没编译完就报错，需要再加任务。
   LAST_PART: "16"
 

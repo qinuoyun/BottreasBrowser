@@ -17,7 +17,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 )
 
 from . import PLATFORMS
-from .version import Version
+from .version import Version, package_name
 
 SCHEMA = 1
 # 加在载荷前面再签名，使这把密钥的签名不能挪作别的用途。
@@ -29,10 +29,6 @@ EXECUTABLES = {
 }
 TOP_KEYS = {"schema", "sequence", "generated_at", "kernels"}
 KERNEL_KEYS = {"version", "build", "platform", "url", "size", "sha256", "executable"}
-
-
-def package_name(version: str, build: int, platform: str) -> str:
-    return f"bottreas-kernel-{Version.parse(version)}-{build}-{platform}.zip"
 
 
 def file_digest(path: Path) -> tuple[int, str]:
