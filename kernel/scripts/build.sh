@@ -6,12 +6,13 @@
 #   fetch                   取源码、打补丁、生成构建文件（第一段）
 #   restore                 还原上一段打包的编译树（后续各段）
 #   build                   运行 ninja，到时间就停
-#   package                 取出未签名的产物，交给 sign-macos.sh 或 sign-windows.sh
+#   package                 取出未签名的产物，交给 sign-macos.sh、
+#                           sign-windows.sh 或 package-linux.sh
 #   save                    打包编译树，交给下一段
 #   drop-artifacts <名称>    删除本次运行的一个中间产物
 #
 # 环境变量：
-#   PLATFORM             macos-arm64 或 windows-x64，必填
+#   PLATFORM             macos-arm64、windows-x64 或 linux-x64，必填
 #   GOOGLE_API_KEY       可空；安全浏览等服务需要
 #   GN_ARGS_EXTRA        临时追加或覆盖的 GN 参数，分号分隔
 #   REQUIRE_BRANDING     为 true 时，缺少 Bottreas 图标就失败
@@ -24,11 +25,11 @@
 # 见 kernel/THIRD_PARTY_NOTICES.md）。兼容 macOS 的 bash 3.2 和 Windows 的 Git Bash。
 set -euo pipefail
 
-PLATFORM="${PLATFORM:?需要设置 PLATFORM：macos-arm64 或 windows-x64}"
+PLATFORM="${PLATFORM:?需要设置 PLATFORM：macos-arm64、windows-x64 或 linux-x64}"
 KERNEL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VERSION="$(tr -d '[:space:]' < "$KERNEL_DIR/VERSION")"
 
-IS_WINDOWS=false
+IS_WINDOWS=false IS_LINUX=false
 case "$PLATFORM" in
   macos-arm64)
     PY=python3 GCLIENT=gclient GN=buildtools/mac/gn
@@ -41,6 +42,13 @@ case "$PLATFORM" in
     TARGETS=(chrome/installer/mini_installer:mini_installer_archive)
     # 短路径，避开 Windows 的 260 字符限制。
     WORK="${BOTTREAS_WORK:-/c/b}"
+    ;;
+  linux-x64)
+    IS_LINUX=true
+    PY=python3 GCLIENT=gclient GN=buildtools/linux64/gn
+    # installer_deps 会编译安装包里的全部文件，并去掉程序里的符号表（*.stripped）。
+    TARGETS=(chrome chrome/installer/linux:installer_deps)
+    WORK="${BOTTREAS_WORK:-$HOME/bottreas}"
     ;;
   *) echo "未知平台 $PLATFORM" >&2; exit 2 ;;
 esac
@@ -97,6 +105,8 @@ prepare() {
   if $IS_WINDOWS; then
     free_disk_windows
     use_roomiest_drive
+  elif $IS_LINUX; then
+    free_disk_linux
   else
     # Spotlight 会索引编译写出的几十 GB 文件。
     sudo mdutil -a -i off > /dev/null 2>&1 || true
@@ -155,6 +165,23 @@ free_disk_mac() {
   done
 }
 
+free_disk_linux() {
+  local tool
+  sudo rm -rf /usr/local/lib/android /usr/local/.ghcup /opt/ghc /opt/az /usr/share/dotnet \
+    /usr/share/swift /usr/share/miniconda /usr/local/share/powershell /usr/local/julia* /usr/lib/jvm
+  sudo docker system prune --all --force > /dev/null 2>&1 || true
+  for tool in "${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}"/*; do
+    if [[ "$(basename "$tool")" != Python ]]; then sudo rm -rf "$tool"; fi
+  done
+}
+
+# 编译时运行的工具依赖的系统库。每一段都是新机器，都要安装。
+# 内核本身对着 Chromium 自带的 sysroot（Debian 11）编译，不受托管机系统版本影响。
+ensure_linux_deps() {
+  $IS_LINUX || return 0
+  "$SRC/build/install-build-deps.sh" --no-prompt --no-syms --no-arm --no-chromeos-fonts
+}
+
 # Chromium 指定了一个 Windows SDK 版本，还需要其中的调试工具。镜像里没有就安装。
 # 安装器地址见 https://learn.microsoft.com/windows/apps/windows-sdk/downloads
 ensure_windows_sdk() {
@@ -199,6 +226,7 @@ solutions = [{
 GCLIENT_FILE
   (cd "$WORK" && "$GCLIENT" sync --no-history --nohooks)
   ensure_windows_sdk
+  ensure_linux_deps
   (cd "$WORK" && "$GCLIENT" runhooks)
   export DEPOT_TOOLS_UPDATE=0
 
@@ -301,6 +329,8 @@ package() {
     [[ -f "$stage/Chrome-bin/chrome.exe" ]] || fail "chrome.7z 里没有 Chrome-bin/chrome.exe。"
     [[ -f "$stage/Chrome-bin/$VERSION/chrome.dll" ]] || fail "chrome.7z 的版本不是 ${VERSION}。"
     mv "$stage/Chrome-bin" "$stage/bottreas-kernel"
+  elif $IS_LINUX; then
+    stage_linux "$stage/bottreas-kernel"
   else
     # 签名程序和权限文件在“Bottreas Packaging”里，与应用一起交出去。
     ditto "$SRC/$OUT/Bottreas.app" "$stage/Bottreas.app"
@@ -309,6 +339,33 @@ package() {
   # artifact 不保留软链接和可执行权限，所以先打成 tar。
   tar -C "$stage" -czf "$UNSIGNED_DIR/unsigned.tar.gz" .
   ls -lh "$UNSIGNED_DIR"
+}
+
+# 文件清单对照 chrome/installer/linux/common/installer.py，升级基线时要复查。有两个不放进包里：
+#   chrome-sandbox             要由 root 拥有并设置 setuid 才有用，主控更新的内核做不到，
+#                              沙箱改用用户命名空间，见 kernel/docs/manifest.md
+#   chrome-management-service  谷歌企业版的设备信任功能
+stage_linux() {
+  local dest="$1" out="$SRC/$OUT" file
+  mkdir -p "$dest/locales" "$dest/MEIPreload"
+  for file in chrome chrome_crashpad_handler; do
+    install -m 755 "$out/$file.stripped" "$dest/$file"
+  done
+  # 这些库是否存在取决于 GN 参数。
+  for file in libEGL.so libGLESv2.so libvulkan.so.1 libvk_swiftshader.so libqt5_shim.so libqt6_shim.so; do
+    if [[ -f "$out/$file.stripped" ]]; then install -m 644 "$out/$file.stripped" "$dest/$file"; fi
+  done
+  for file in resources.pak chrome_100_percent.pak chrome_200_percent.pak icudtl.dat \
+    MEIPreload/manifest.json MEIPreload/preloaded_data.pb; do
+    install -m 644 "$out/$file" "$dest/$file"
+  done
+  install -m 644 "$out"/locales/*.pak "$dest/locales/"
+  if [[ -f "$out/vk_swiftshader_icd.json" ]]; then
+    install -m 644 "$out/vk_swiftshader_icd.json" "$dest/"
+  fi
+  # 两种 V8 快照只会生成一种。
+  if [[ -f "$out/v8_context_snapshot.bin" ]]; then file=v8_context_snapshot.bin; else file=snapshot_blob.bin; fi
+  install -m 644 "$out/$file" "$dest/"
 }
 
 # ---- save / restore ---------------------------------------------------------
@@ -345,6 +402,7 @@ restore() {
   if (( rc != 0 )); then relink "$errors" || fail "解包失败，退出码 ${rc}。"; fi
   [[ -d "$SRC/$OUT" ]] || fail "还原的编译树里没有 $SRC/${OUT}。"
   ensure_windows_sdk
+  ensure_linux_deps
   echo "磁盘：$(disk)"
 }
 

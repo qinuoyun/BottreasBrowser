@@ -1,4 +1,4 @@
-# 两个平台共用的 GN 参数。以官方发布配置为基础；is_official_build 会带上
+# 各平台共用的 GN 参数。以官方发布配置为基础；is_official_build 会带上
 # ThinLTO、PGO、CFI 和发布级别的优化。
 is_official_build = true
 is_debug = false

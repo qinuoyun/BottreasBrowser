@@ -3,8 +3,10 @@
 以 Extended Stable 为基线、带少量补丁的完整 Chromium。设计见
 [多账号环境设计](../docs/superpowers/specs/2026-12-14-multi-env-browser-design.md) 第 8 节。
 
-> **还没有真正编译过。** 补丁能应用到基线源码，脚本逻辑有测试，但没有运行过 `gn gen`，也没有产出过可运行的浏览器。
-> 第一次 CI 编译很可能需要修正补丁或脚本。
+> **还没有编译出过可运行的浏览器。** 补丁能应用到基线源码，脚本逻辑有测试。macOS 的 `gn gen` 已在 CI 上通过（2026-12-15），
+> 编译还没有完成过；Windows 和 Linux 连 `gn gen` 也没有运行过。第一次编译很可能需要修正补丁或脚本。
+
+支持 `macos-arm64`、`windows-x64` 和 `linux-x64`，三者用同一个源码标签和同一组补丁。Mac Intel 和 Linux arm64 还没有支持。
 
 ## 目录
 
@@ -16,7 +18,7 @@
 | `branding/` | 图标，要求见 [branding/README.md](branding/README.md) |
 | `scripts/kernel.py` | 检查新版本、应用补丁、改名、生成 GN 参数、清单签名与校验 |
 | `scripts/build.sh` | 取源码、编译、打包编译树 |
-| `scripts/sign-*.sh` | 签名并打成 zip |
+| `scripts/sign-*.sh`、`package-linux.sh` | 签名并打成 zip；Linux 没有系统级签名，只打包 |
 | `docs/manifest.md` | 版本清单格式，供主控实现下载 |
 
 界面文字里的 “Chromium” 有几千处，分布在几十种语言里，做成补丁每次升级都会冲突，所以由 `kernel.py rebrand-strings` 在编译前改写。
@@ -26,7 +28,7 @@
 | 补丁 | 能应用 | 其他检查 |
 |---|---|---|
 | 0001 品牌名称与系统标识 | 是 | 无 |
-| 0002 钥匙串条目名 | 是 | 无 |
+| 0002 钥匙串和 Linux 密钥环条目名 | 是 | 无 |
 | 0003 工具栏环境标识 | 是 | 新增的 C++ 文件对照真实头文件通过语法和类型检查；接入工具栏的几行没有检查 |
 | 0004 关闭大模型执行、质量日志等 | 是 | 无 |
 | 0005 关闭自动填充服务器 | 是 | 无 |
@@ -86,10 +88,13 @@ python3 kernel/scripts/kernel.py verify-patches
 - 包标识 `com.bottreas.browser.kernel`
 - 钥匙串条目 `Bottreas Safe Storage`：改名后，已有环境的 Cookie 和密码都无法解密
 - Windows 的产品目录 `Bottreas` 和 COM 类标识
+- Linux 密钥环里的 `Bottreas Safe Storage`、`Bottreas Keys` 和应用名 `bottreas`：改名的后果与钥匙串相同
+- Linux 的桌面文件名 `bottreas.desktop`，决定任务栏图标和窗口分组；主控可以用环境变量 `CHROME_DESKTOP` 指定别的
 
 ## 升级基线
 
-`kernel-check.yml` 每天检查两个平台的 Extended Stable，有新版本就创建或更新 issue。
+`kernel-check.yml` 每天检查 macOS 和 Windows 的 Extended Stable，有新版本就创建或更新 issue。
+谷歌没有给 Linux 发布 Extended Stable，Linux 跟随这个版本。
 
 1. 验证补丁：`python3 kernel/scripts/kernel.py verify-patches --version <新版本>`
 2. 不能应用的补丁，对照新版本源码重写。换大版本时，还要复查 “默认已关闭” 的上报是否仍然关闭，以及有没有新增的谷歌后台服务。

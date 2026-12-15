@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from bottreas_kernel import KERNEL_DIR, branding
+from bottreas_kernel import KERNEL_DIR, PLATFORMS, branding
 
 VERSION = (KERNEL_DIR / "VERSION").read_text().strip()
 
@@ -29,7 +29,7 @@ class CliTest(unittest.TestCase):
         if os.name == "posix":
             self.assertEqual((self.dir / "key.pem").stat().st_mode & 0o777, 0o600)
         self.assertNotEqual(run("keygen", self.dir / "key.pem").returncode, 0)
-        for platform in ("macos-arm64", "windows-x64"):
+        for platform in PLATFORMS:
             name = run("package-name", "--platform", platform, "--build", 2).stdout.strip()
             self.assertEqual(name, f"bottreas-kernel-{VERSION}-2-{platform}.zip")
             (self.dir / name).write_bytes(platform.encode())

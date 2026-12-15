@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from bottreas_kernel import KERNEL_DIR, PLATFORMS, branding, gnargs, patches, source, strings
-from bottreas_kernel.version import Version, latest
+from bottreas_kernel.version import API_PLATFORMS, Version, latest
 
 
 def current() -> Version:
@@ -18,7 +18,7 @@ def current() -> Version:
 
 def check_upstream(args: argparse.Namespace) -> None:
     ours = current()
-    newest = {platform: latest(platform) for platform in PLATFORMS}
+    newest = {platform: latest(platform) for platform in API_PLATFORMS}
     for platform, version in newest.items():
         print(f"{platform}: {version}（当前基线 {ours}）")
     # 两个平台偶尔会错开几天。只在两边都有的版本上升级，基线始终是同一个标签。

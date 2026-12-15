@@ -51,7 +51,7 @@
 | `generated_at` | 生成时间，UTC，仅供显示 |
 | `version` | Chromium 版本，四段数字，按数字逐段比较 |
 | `build` | 同一 Chromium 版本的包序号，从 1 开始 |
-| `platform` | `macos-arm64` 或 `windows-x64` |
+| `platform` | `macos-arm64`、`windows-x64` 或 `linux-x64` |
 | `url` | 下载地址，必须是 https，不含用户名和密码 |
 | `size`、`sha256` | zip 文件的字节数和摘要 |
 | `executable` | 解压后主程序的相对路径，用 `/` 分隔 |
@@ -72,6 +72,30 @@
 
 - **macOS**：应用里有软链接和可执行权限，必须用 `ditto -x -k` 或能保留它们的库解压，否则签名失效。安装后用 `codesign --verify --deep --strict` 确认。
 - **Windows**：包里的顶层目录是 `bottreas-kernel/`，`chrome.exe` 旁边的版本目录不能移动或改名。
+- **Linux**：主程序是 `bottreas-kernel/chrome`。解压时要恢复 `chrome` 和 `chrome_crashpad_handler` 的可执行权限。包里没有软链接，也没有系统级签名，只靠清单里的 SHA-256 校验。
+
+### Linux 的沙箱
+
+Chromium 在 Linux 上用非特权用户命名空间建立沙箱。Ubuntu 23.10 起默认用 AppArmor 限制它，只有带相应配置的程序才能用。
+没有配置时内核会报 “No usable sandbox!” 并退出，这是正确的行为。**主控不能用 `--no-sandbox` 绕过**，也不要让用户关闭系统的限制。
+
+主控的安装包（deb 或 rpm，需要管理员权限）应安装一份 AppArmor 配置，路径对应内核的安装目录：
+
+```
+abi <abi/4.0>,
+include <tunables/global>
+
+profile bottreas-kernel <内核安装目录>/*/bottreas-kernel/chrome flags=(unconfined) {
+  userns,
+  include if exists <local/bottreas-kernel>
+}
+```
+
+路径里的 `*` 对应 `<version>-<build>`，这样升级内核不用再要管理员权限。内核装在用户目录时，用 `@{HOME}` 表示用户主目录；
+代价是本机其他程序也能把自己放进这个路径来使用用户命名空间。AppImage 等免安装格式不能安装这份配置，在这些系统上无法启动内核。
+系统没有 AppArmor 4 时（例如 Ubuntu 22.04）不需要、也不能加载这份配置。
+
+这份配置改自 Chromium 的 `chrome/installer/linux/common/apparmor.template`，还没有在真实系统上验证过。
 
 ## 生成与签名
 
@@ -87,7 +111,7 @@ python3 -m pip install -r kernel/requirements.txt
 python3 kernel/scripts/kernel.py keygen /Volumes/<加密盘>/manifest.pem
 ```
 
-每次发布，先把两个平台的正式包下载到同一个目录：
+每次发布，先把各平台的正式包下载到同一个目录：
 
 ```bash
 python3 kernel/scripts/kernel.py manifest-create --packages dist --build 1 --sequence 1 --base-url https://example.com/kernel --key /Volumes/<加密盘>/manifest.pem --output manifest.json
@@ -99,7 +123,7 @@ python3 kernel/scripts/kernel.py manifest-create --packages dist --build 1 --seq
 python3 kernel/scripts/kernel.py manifest-verify manifest.json --public-key <公钥> --packages dist
 ```
 
-只发布一个平台时加 `--platform`。注意新清单会整个替换旧清单：只写一个平台，另一个平台就查不到内核了。
+只发布一个平台时加 `--platform`。注意新清单会整个替换旧清单：没有写进去的平台就查不到内核了。
 
 **更换密钥**：先发布内置新旧两把公钥的主控；过渡期内用两个 `--key` 同时签名；旧主控基本淘汰后再停用旧密钥。
 旧私钥丢失又没有提前换过密钥的话，已安装的主控将无法再收到内核更新，只能让用户重装主控。

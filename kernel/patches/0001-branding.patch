@@ -1,14 +1,31 @@
 标题: 品牌名称与系统标识
 目的: 产品名改为 Bottreas，包标识改为 com.bottreas.browser.kernel；Windows 上的安装标识、
   COM 类标识和默认数据目录换成自己的，避免与本机的 Chromium 混用。去掉 chromium: 启动协议。
+  Linux 上换掉默认数据目录、桌面文件名（可用环境变量 CHROME_DESKTOP 覆盖）和图标名。
   版权声明保留 The Chromium Authors。界面文字由 kernel.py rebrand-strings 处理，图标见 kernel/branding。
 影响文件:
+  base/version_info/nix/version_extra_utils.cc
   chrome/app/app-Info.plist
   chrome/app/theme/chromium/BRANDING
+  chrome/browser/shell_integration_linux.cc
+  chrome/common/chrome_paths_linux.cc
   chrome/common/chrome_paths_mac.mm
   chrome/install_static/chromium_install_modes.h
 验证: 能应用到 160.0.8195.20 的源码。未编译。
 
+diff --git a/base/version_info/nix/version_extra_utils.cc b/base/version_info/nix/version_extra_utils.cc
+index bbdbe3a74ca6..355666c01e5e 100644
+--- a/base/version_info/nix/version_extra_utils.cc
++++ b/base/version_info/nix/version_extra_utils.cc
+@@ -116,7 +116,7 @@ std::string GetDesktopName(base::Environment& env) {
+   if (!name.empty()) {
+     return name;
+   }
+-  return "chromium-browser.desktop";
++  return "bottreas.desktop";
+ #endif
+ }
+ 
 diff --git a/chrome/app/app-Info.plist b/chrome/app/app-Info.plist
 index 6fada0a2b1a1..2c15b74070dd 100644
 --- a/chrome/app/app-Info.plist
@@ -53,6 +70,41 @@ index f8363d5b294f..15c2b13a18dc 100644
 +MAC_BUNDLE_ID=com.bottreas.browser.kernel
  MAC_CREATOR_CODE=Cr24
  MAC_TEAM_ID=
+diff --git a/chrome/browser/shell_integration_linux.cc b/chrome/browser/shell_integration_linux.cc
+index d1205a641633..cac3d4a6fe92 100644
+--- a/chrome/browser/shell_integration_linux.cc
++++ b/chrome/browser/shell_integration_linux.cc
+@@ -632,7 +632,7 @@ std::string GetIconName() {
+ #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
+   return "google-chrome";
+ #else  // BUILDFLAG(CHROMIUM_BRANDING)
+-  return "chromium-browser";
++  return "bottreas";
+ #endif
+ }
+ 
+@@ -1160,7 +1160,7 @@ std::string GetDirectLaunchUrlScheme() {
+       return "google-chrome";
+   }
+ #else
+-  return "chromium";
++  return "";
+ #endif
+ }
+ 
+diff --git a/chrome/common/chrome_paths_linux.cc b/chrome/common/chrome_paths_linux.cc
+index e8dd51453492..29e0eff33fb3 100644
+--- a/chrome/common/chrome_paths_linux.cc
++++ b/chrome/common/chrome_paths_linux.cc
+@@ -96,7 +96,7 @@ bool GetDefaultUserDataDirectory(base::FilePath* result) {
+ #elif BUILDFLAG(GOOGLE_CHROME_BRANDING)
+   std::string data_dir_basename = "google-chrome";
+ #else
+-  std::string data_dir_basename = "chromium";
++  std::string data_dir_basename = "bottreas";
+ #endif
+   // LINT.ThenChange(//chrome/installer/linux/snap/build.py:ConfigDirName)
+   *result = config_dir.Append(data_dir_basename + GetChannelSuffixForDataDir());
 diff --git a/chrome/common/chrome_paths_mac.mm b/chrome/common/chrome_paths_mac.mm
 index 6829c9cb92c2..30736a25a804 100644
 --- a/chrome/common/chrome_paths_mac.mm
