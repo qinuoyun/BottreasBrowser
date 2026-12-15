@@ -125,7 +125,7 @@ logs/
 | `--no-first-run`、`--no-default-browser-check` | 去掉首次运行提示 |
 | `--bottreas-env-name`、`--bottreas-env-color` | 工具栏显示环境标识（自有补丁） |
 | `--proxy-server=socks5://127.0.0.1:<端口>` | 仅在绑定代理时 |
-| `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` | 仅在绑定代理时 |
+| `--webrtc-ip-handling-policy=disable_non_proxied_udp` | 仅在绑定代理时。带 `force-` 前缀的同类参数在完整浏览器里不起作用 |
 | `--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1` | 仅在绑定代理时，阻止本机 DNS 查询 |
 
 保留 Chromium 沙箱，任何情况下都不加 `--no-sandbox`。
