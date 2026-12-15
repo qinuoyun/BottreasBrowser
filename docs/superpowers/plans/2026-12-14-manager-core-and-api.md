@@ -1766,6 +1766,7 @@ mod tests {
     #[tokio::test]
     async fn relay_rewrites_ids_and_hides_its_session() {
         let (cdp, mut browser, mut client) = attached().await;
+        cdp.forward(r#"{"method":"没有编号，应忽略"}"#);
         cdp.forward(r#"{"id":1,"method":"Browser.getVersion"}"#);
         let request = browser.next().await;
         assert_eq!(request["sessionId"], "ROOT");
@@ -1982,6 +1983,8 @@ impl Cdp {
     /// 转发外部客户端发来的一条消息。格式不对的直接忽略。
     pub fn forward(&self, text: &str) {
         let Ok(Value::Object(mut message)) = serde_json::from_str::<Value>(text) else { return };
+        // 没有编号就无法对应回复。用 get 取，直接索引会 panic，中继随之卡住。
+        let Some(original_id) = message.get("id").cloned() else { return };
         let mut state = lock(&self.state);
         let RelaySlot::Active(client) = &state.relay else { return };
         let session = match message.get("sessionId") {
@@ -1989,7 +1992,7 @@ impl Cdp {
             _ => None,
         };
         let target = session.clone().unwrap_or_else(|| client.root.clone());
-        let pending = Pending::Relay { id: message["id"].clone(), session };
+        let pending = Pending::Relay { id: original_id, session };
         let Ok(id) = state.register(pending) else { return };
         message.insert("id".into(), id.into());
         message.insert("sessionId".into(), target.into());
@@ -2126,6 +2129,7 @@ mod tests {
     #[tokio::test]
     async fn relay_rewrites_ids_and_hides_its_session() {
         let (cdp, mut browser, mut client) = attached().await;
+        cdp.forward(r#"{"method":"没有编号，应忽略"}"#);
         cdp.forward(r#"{"id":1,"method":"Browser.getVersion"}"#);
         let request = browser.next().await;
         assert_eq!(request["sessionId"], "ROOT");
@@ -2362,6 +2366,45 @@ async fn only_one_manager_per_data_directory() {
     assert_eq!(Manager::open(config).err().unwrap().code(), "conflict");
     drop(first);
 }
+
+async fn start_in_background(manager: &Arc<Manager>, id: &str) {
+    let (background, env) = (manager.clone(), id.to_string());
+    tokio::spawn(async move { background.start(&env).await });
+    wait_state(manager, id, RunState::Starting).await;
+}
+
+#[tokio::test]
+async fn stop_all_also_stops_an_environment_that_is_still_starting() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = manager(dir.path());
+    let id = manager.create_environment(&EnvInput::named("a")).unwrap().env.id;
+    start_in_background(&manager, &id).await;
+    manager.stop_all().await;
+    assert_eq!(manager.environment(&id).unwrap().state, RunState::Stopped);
+    assert_eq!(owner(&dir.path().join("envs").join(&id)), None);
+}
+
+#[tokio::test]
+async fn stop_all_does_not_wait_for_a_silent_proxy() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = manager(dir.path());
+    // 能连上，但从不回应；代理自己的超时是 15 秒。
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let input = ProxyInput {
+        name: "p".into(),
+        scheme: Scheme::Socks5,
+        host: "127.0.0.1".into(),
+        port: silent.local_addr().unwrap().port(),
+        username: None,
+        password: None,
+    };
+    let mut env = EnvInput::named("a");
+    env.proxy_id = Some(manager.create_proxy(&input).unwrap().id);
+    let id = manager.create_environment(&env).unwrap().env.id;
+    start_in_background(&manager, &id).await;
+    tokio::time::timeout(Duration::from_secs(3), manager.stop_all()).await.unwrap();
+    assert_eq!(manager.environment(&id).unwrap().state, RunState::Stopped);
+}
 ````
 
 `manager.rs` 先只放参数测试：
@@ -2530,7 +2573,7 @@ pub fn owner(data_dir: &Path) -> Option<u32> {
 
 - [ ] **Step 4: 写生命周期**
 
-两处容易改错：启动放在独立任务里，调用方中途断开也不会卡在 `starting`；`purge` 先查数据库再拼路径，不能直接用调用方给的 id 删目录。
+三处容易改错：启动放在独立任务里，调用方中途断开也不会卡在 `starting`；`purge` 先查数据库再拼路径，不能直接用调用方给的 id 删目录；`stop_all` 要等正在启动的环境有结果再停，不能跳过。
 
 写入 `crates/core/src/manager.rs`：
 
@@ -2544,7 +2587,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::json;
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{Notify, broadcast, watch};
 use tokio::time::timeout;
 use uuid::Uuid;
 
@@ -2605,6 +2648,8 @@ pub struct Manager {
 struct Slot {
     state: RunState,
     live: Option<Live>,
+    /// 退出应用时用它放弃还没开浏览器的启动。
+    cancel: Arc<Notify>,
 }
 
 struct Live {
@@ -2800,7 +2845,7 @@ impl Manager {
 
     /// 启动环境，等它就绪。已在运行则直接返回。
     pub async fn start(self: &Arc<Self>, id: &str) -> Result<()> {
-        let restore_tabs = {
+        let (restore_tabs, cancel) = {
             let mut slots = self.slots();
             let env = self.store.environment(id)?;
             if env.deleted_at.is_some() {
@@ -2815,13 +2860,14 @@ impl Manager {
             }
             let crashed = slot.state == RunState::Crashed;
             slot.state = RunState::Starting;
-            crashed
+            slot.cancel = Arc::default();
+            (crashed, slot.cancel.clone())
         };
         self.changed(id);
         // 放进独立任务：调用方中途放弃（例如断开 HTTP 请求）时，状态不会卡在启动中。
         let (manager, id) = (self.clone(), id.to_string());
         let task = tokio::spawn(async move {
-            let result = manager.launch(&id, restore_tabs).await;
+            let result = manager.launch(&id, restore_tabs, &cancel).await;
             if result.is_err() {
                 manager.slots().insert(id.clone(), Slot::default());
             }
@@ -2831,7 +2877,7 @@ impl Manager {
         task.await.map_err(|e| Error::Browser(e.to_string()))?
     }
 
-    async fn launch(self: &Arc<Self>, id: &str, restore_tabs: bool) -> Result<()> {
+    async fn launch(self: &Arc<Self>, id: &str, restore_tabs: bool, cancel: &Notify) -> Result<()> {
         let env = self.store.environment(id)?;
         if env.kernel_major.is_some_and(|used| used > self.kernel.major) {
             return Err(Error::Conflict("这个环境用过更新的内核，不能用旧内核打开".into()));
@@ -2846,7 +2892,13 @@ impl Manager {
         let forwarder = match &proxy {
             Some(proxy) => {
                 let forwarder = self.forward(proxy).await?;
-                self.check_exit(&proxy.id, &forwarder).await?;
+                // 检测可能要等十几秒，退出应用时不等它。
+                tokio::select! {
+                    checked = self.check_exit(&proxy.id, &forwarder) => checked?,
+                    _ = cancel.notified() => {
+                        return Err(Error::Conflict("启动已取消".into()));
+                    }
+                };
                 Some(forwarder)
             }
             None => None,
@@ -2887,7 +2939,10 @@ impl Manager {
             proxy: proxy.map(|p| (p.id, p.updated_at)),
             exited,
         };
-        self.slots().insert(id.into(), Slot { state: RunState::Running, live: Some(live) });
+        self.slots().insert(
+            id.into(),
+            Slot { state: RunState::Running, live: Some(live), ..Default::default() },
+        );
 
         let (manager, id) = (self.clone(), id.to_string());
         tokio::spawn(async move {
@@ -2933,15 +2988,34 @@ impl Manager {
         Ok(())
     }
 
-    /// 同时停止所有环境。退出应用前调用。
+    /// 同时停止所有环境，包括正在启动的。退出应用前调用。
     pub async fn stop_all(self: &Arc<Self>) {
         let ids: Vec<String> = self.slots().keys().cloned().collect();
         let mut tasks = tokio::task::JoinSet::new();
         for id in ids {
             let manager = self.clone();
-            tasks.spawn(async move { manager.stop(&id).await });
+            tasks.spawn(async move {
+                manager.settle(&id).await;
+                manager.stop(&id).await
+            });
         }
         tasks.join_all().await;
+    }
+
+    /// 等正在进行的启动有结果。还在检测代理的直接放弃；浏览器已打开的等它就绪，
+    /// 之后才能正常关闭，不丢登录数据。
+    async fn settle(&self, id: &str) {
+        // 先订阅再看状态，不会漏掉中间的变化。
+        let mut changes = self.subscribe();
+        loop {
+            match self.slots().get(id) {
+                Some(slot) if slot.state == RunState::Starting => slot.cancel.notify_one(),
+                _ => return,
+            }
+            if let Err(broadcast::error::RecvError::Closed) = changes.recv().await {
+                return;
+            }
+        }
     }
 
     /// 运行中环境的 CDP 票据。每次启动都会换。
@@ -3053,7 +3127,7 @@ mod tests {
 - [ ] **Step 5: 运行，确认通过**
 
 Run: `cargo test -p bottreas-core`
-Expected: 单元测试 8 个、`browser` 5 个、`forwarder` 5 个、`store` 8 个通过。需要先设置 `BOTTREAS_KERNEL`
+Expected: 单元测试 8 个、`browser` 7 个、`forwarder` 5 个、`store` 8 个通过。需要先设置 `BOTTREAS_KERNEL`
 
 Run: `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings`
 Expected: 没有输出差异，没有警告
@@ -3159,7 +3233,10 @@ tokio-tungstenite.workspace = true
 ````rust
 //! 不启动浏览器的部分：鉴权、增删改、错误格式。
 
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bottreas_api::{Server, serve};
 use bottreas_core::manager::{Config, Manager};
@@ -3176,9 +3253,13 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::with_kernel("/nonexistent".into()).await
+    }
+
+    async fn with_kernel(executable: PathBuf) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let secrets = Arc::new(MemoryStore::default());
-        let kernel = Kernel { executable: "/nonexistent".into(), major: 1, extra_args: vec![] };
+        let kernel = Kernel { executable, major: 1, extra_args: vec![] };
         let config = Config { data_dir: dir.path().into(), kernel, secrets: secrets.clone() };
         let server = serve(Manager::open(config).unwrap(), secrets, 0).await.unwrap();
         Self { server, client: Client::new(), _dir: dir }
@@ -3277,18 +3358,69 @@ async fn proxy_crud_never_returns_the_password() {
 #[tokio::test]
 async fn errors_share_one_shape() {
     let f = Fixture::new().await;
+    let huge = json!({"name": "a".repeat(3 * 1024 * 1024)});
     let cases = [
         (Method::GET, "/v1/nope", Value::Null, StatusCode::NOT_FOUND, "not_found"),
         (Method::GET, "/v1/environments/nope", Value::Null, StatusCode::NOT_FOUND, "not_found"),
         (Method::POST, "/v1/environments", json!({"nme": 1}), StatusCode::BAD_REQUEST, "invalid"),
         (Method::POST, "/v1/environments", json!({"name": ""}), StatusCode::BAD_REQUEST, "invalid"),
         (Method::GET, "/v1/environments?state=x", Value::Null, StatusCode::BAD_REQUEST, "invalid"),
+        // 下面几种由 axum 在进入处理函数之前拒绝。
+        (
+            Method::GET,
+            "/v1/environments?tag=a&tag=b",
+            Value::Null,
+            StatusCode::BAD_REQUEST,
+            "invalid",
+        ),
+        (Method::GET, "/v1/environments/%FF", Value::Null, StatusCode::BAD_REQUEST, "invalid"),
+        (Method::POST, "/v1/environments", huge, StatusCode::PAYLOAD_TOO_LARGE, "invalid"),
     ];
     for (method, path, body, status, code) in cases {
         let (actual, answer) = f.call(method, path, body).await;
         assert_eq!((actual, answer["error"]["code"].as_str()), (status, Some(code)), "{path}");
         assert!(answer["error"]["message"].is_string());
     }
+}
+
+/// 只会应答调试命令的假内核；建立调试会话要半秒，好在中途断开。
+const SLOW_KERNEL: &str = r#"#!/bin/bash
+while IFS= read -r -d '' message <&3; do
+  id=${message#*\"id\":}; id=${id%%[,\}]*}
+  result='{}'
+  case $message in *attachToBrowserTarget*) sleep 0.5; result='{"sessionId":"ROOT"}' ;; esac
+  printf '{"id":%s,"result":%s}\0' "$id" "$result" >&4
+  case $message in *Browser.close*) exit 0 ;; esac
+done
+"#;
+
+#[tokio::test]
+async fn leaving_during_the_cdp_handshake_frees_the_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let kernel = dir.path().join("kernel");
+    std::fs::write(&kernel, SLOW_KERNEL).unwrap();
+    std::fs::set_permissions(&kernel, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let f = Fixture::with_kernel(kernel).await;
+    let (_, env) = f.call(Method::POST, "/v1/environments", json!({"name": "a"})).await;
+    let path = format!("/v1/environments/{}", env["id"].as_str().unwrap());
+    let (status, started) = f.call(Method::POST, &format!("{path}/start"), Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let url = started["cdp_url"].as_str().unwrap();
+
+    let first = tokio_tungstenite::connect_async(url);
+    assert!(tokio::time::timeout(Duration::from_millis(200), first).await.is_err());
+
+    // 会话建好后才能释放，所以给一点时间。
+    let mut connected = false;
+    for _ in 0..30 {
+        if tokio_tungstenite::connect_async(url).await.is_ok() {
+            connected = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(connected, "调试名额没有释放");
+    f.call(Method::POST, &format!("{path}/stop"), Value::Null).await;
 }
 ````
 
@@ -3349,7 +3481,7 @@ impl IntoResponse for ApiError {
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::Next;
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use subtle::ConstantTimeEq;
 
 use crate::Api;
@@ -3372,6 +3504,21 @@ pub async fn local_only(
         return Err(ApiError::new(StatusCode::FORBIDDEN, "forbidden", "只接受本机程序的请求"));
     }
     Ok(next.run(request).await)
+}
+
+/// axum 在进入处理函数之前拒绝的请求（参数、路径、大小不对）是纯文本，换成统一的格式。
+pub async fn uniform_errors(request: Request, next: Next) -> Response {
+    let response = next.run(request).await;
+    let json =
+        response.headers().get(header::CONTENT_TYPE).is_some_and(|t| t == "application/json");
+    if !response.status().is_client_error() || json {
+        return response;
+    }
+    let message = match response.status() {
+        StatusCode::PAYLOAD_TOO_LARGE => "请求内容过大",
+        _ => "请求的地址或参数不正确",
+    };
+    ApiError::new(response.status(), "invalid", message).into_response()
 }
 
 pub async fn require_token(
@@ -3547,6 +3694,7 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
+use bottreas_core::Error;
 use bottreas_core::cdp::Cdp;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -3579,35 +3727,56 @@ pub async fn connect(
     let upgrade = upgrade.map_err(|_| {
         ApiError::new(StatusCode::BAD_REQUEST, "invalid", "这个地址只接受 WebSocket 连接")
     })?;
-    let messages = cdp.attach().await?;
-    let failed = cdp.clone();
+    // 放进独立任务：对方在握手途中断开时，这个函数会被直接丢弃。
+    // 任务仍会做完，结果没人取就随即丢弃，名额也就还回去了。
+    let session =
+        tokio::spawn(Session::open(cdp)).await.map_err(|e| Error::Browser(e.to_string()))??;
     Ok(upgrade
         .max_message_size(MAX_MESSAGE)
         .max_frame_size(MAX_MESSAGE)
-        .on_failed_upgrade(move |_| {
-            tokio::spawn(async move { failed.release().await });
-        })
-        .on_upgrade(move |socket| run(socket, cdp, messages)))
+        .on_upgrade(move |socket| run(socket, session)))
 }
 
-async fn run(socket: WebSocket, cdp: Arc<Cdp>, mut messages: UnboundedReceiver<String>) {
+/// 占用着环境唯一的调试名额。无论怎样结束，丢弃它都会归还名额。
+struct Session {
+    cdp: Arc<Cdp>,
+    messages: UnboundedReceiver<String>,
+}
+
+impl Session {
+    async fn open(cdp: Arc<Cdp>) -> Result<Self, Error> {
+        let messages = cdp.attach().await?;
+        Ok(Self { cdp, messages })
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let cdp = self.cdp.clone();
+        // 运行时已经关闭的话，浏览器也会随管道断开而退出，不必归还。
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move { cdp.release().await });
+        }
+    }
+}
+
+async fn run(socket: WebSocket, mut session: Session) {
     let (mut sink, mut stream) = socket.split();
     loop {
         tokio::select! {
-            message = messages.recv() => match message {
+            message = session.messages.recv() => match message {
                 Some(text) => if sink.send(Message::Text(text.into())).await.is_err() { break },
                 // 浏览器退出了。
                 None => break,
             },
             message = stream.next() => match message {
-                Some(Ok(Message::Text(text))) => cdp.forward(&text),
+                Some(Ok(Message::Text(text))) => session.cdp.forward(&text),
                 Some(Ok(Message::Close(_)) | Err(_)) | None => break,
                 Some(Ok(_)) => {}
             },
         }
     }
     let _ = sink.close().await;
-    cdp.release().await;
 }
 ````
 
@@ -3625,7 +3794,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, RwLock};
 
 use axum::Router;
-use axum::middleware::from_fn_with_state;
+use axum::middleware::{from_fn, from_fn_with_state};
 use axum::routing::{any, get, post};
 use bottreas_core::Result;
 use bottreas_core::manager::Manager;
@@ -3724,6 +3893,7 @@ fn router(api: Api) -> Router {
         // 凭票据进入，不看令牌：很多调试客户端只接受一个地址。
         .route("/v1/environments/{id}/cdp", any(relay::connect))
         .merge(authorized)
+        .layer(from_fn(guard::uniform_errors))
         .layer(from_fn_with_state(api.clone(), guard::local_only))
         .with_state(api)
 }
@@ -3732,7 +3902,7 @@ fn router(api: Api) -> Router {
 - [ ] **Step 5: 运行，确认通过**
 
 Run: `cargo test -p bottreas-api`
-Expected: 5 个测试通过
+Expected: 6 个测试通过
 
 Run: `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings`
 Expected: 没有输出差异，没有警告
@@ -3798,6 +3968,8 @@ export async function startApi(checkUrl) {
     env: { ...process.env, BOTTREAS_CHECK_URL: checkUrl },
     stdio: ["ignore", "pipe", "inherit"],
   })
+  // 程序不存在时在这里报出 ENOENT；不等的话会成为未捕获异常，Node 24 可能直接崩溃。
+  await once(child, "spawn")
   const [line] = await once(createInterface(child.stdout), "line")
   const { port, token } = JSON.parse(line)
   const call = async (method, route, body) => {

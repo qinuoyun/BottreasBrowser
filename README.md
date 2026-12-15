@@ -1,0 +1,21 @@
+# Bottreas 浏览器
+
+多账号浏览器环境：每个环境有独立的登录数据和代理。设计见 `docs/superpowers/specs/`。
+
+| 目录 | 内容 |
+|---|---|
+| `crates/core` | 主控核心：环境、代理、Chromium 进程、CDP |
+| `crates/api` | 本机 HTTP API |
+| `e2e` | 用 Playwright 通过 API 操作环境的测试 |
+
+## 测试
+
+需要 Rust 1.95、Node.js 22 以上，以及一个 Chromium：
+
+```bash
+cd e2e && npm install && npx playwright-core install chromium
+export BOTTREAS_KERNEL="$(node -p 'require("playwright-core").chromium.executablePath()')"
+cd ..
+cargo test --workspace
+cargo build -p bottreas-api --example serve && npm --prefix e2e test
+```
