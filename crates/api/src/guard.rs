@@ -1,7 +1,7 @@
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::Next;
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use subtle::ConstantTimeEq;
 
 use crate::Api;
@@ -24,6 +24,21 @@ pub async fn local_only(
         return Err(ApiError::new(StatusCode::FORBIDDEN, "forbidden", "只接受本机程序的请求"));
     }
     Ok(next.run(request).await)
+}
+
+/// axum 在进入处理函数之前拒绝的请求（参数、路径、大小不对）是纯文本，换成统一的格式。
+pub async fn uniform_errors(request: Request, next: Next) -> Response {
+    let response = next.run(request).await;
+    let json =
+        response.headers().get(header::CONTENT_TYPE).is_some_and(|t| t == "application/json");
+    if !response.status().is_client_error() || json {
+        return response;
+    }
+    let message = match response.status() {
+        StatusCode::PAYLOAD_TOO_LARGE => "请求内容过大",
+        _ => "请求的地址或参数不正确",
+    };
+    ApiError::new(response.status(), "invalid", message).into_response()
 }
 
 pub async fn require_token(

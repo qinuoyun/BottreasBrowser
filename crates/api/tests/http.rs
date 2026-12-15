@@ -1,6 +1,9 @@
 //! 不启动浏览器的部分：鉴权、增删改、错误格式。
 
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bottreas_api::{Server, serve};
 use bottreas_core::manager::{Config, Manager};
@@ -17,9 +20,13 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::with_kernel("/nonexistent".into()).await
+    }
+
+    async fn with_kernel(executable: PathBuf) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let secrets = Arc::new(MemoryStore::default());
-        let kernel = Kernel { executable: "/nonexistent".into(), major: 1, extra_args: vec![] };
+        let kernel = Kernel { executable, major: 1, extra_args: vec![] };
         let config = Config { data_dir: dir.path().into(), kernel, secrets: secrets.clone() };
         let server = serve(Manager::open(config).unwrap(), secrets, 0).await.unwrap();
         Self { server, client: Client::new(), _dir: dir }
@@ -118,16 +125,67 @@ async fn proxy_crud_never_returns_the_password() {
 #[tokio::test]
 async fn errors_share_one_shape() {
     let f = Fixture::new().await;
+    let huge = json!({"name": "a".repeat(3 * 1024 * 1024)});
     let cases = [
         (Method::GET, "/v1/nope", Value::Null, StatusCode::NOT_FOUND, "not_found"),
         (Method::GET, "/v1/environments/nope", Value::Null, StatusCode::NOT_FOUND, "not_found"),
         (Method::POST, "/v1/environments", json!({"nme": 1}), StatusCode::BAD_REQUEST, "invalid"),
         (Method::POST, "/v1/environments", json!({"name": ""}), StatusCode::BAD_REQUEST, "invalid"),
         (Method::GET, "/v1/environments?state=x", Value::Null, StatusCode::BAD_REQUEST, "invalid"),
+        // 下面几种由 axum 在进入处理函数之前拒绝。
+        (
+            Method::GET,
+            "/v1/environments?tag=a&tag=b",
+            Value::Null,
+            StatusCode::BAD_REQUEST,
+            "invalid",
+        ),
+        (Method::GET, "/v1/environments/%FF", Value::Null, StatusCode::BAD_REQUEST, "invalid"),
+        (Method::POST, "/v1/environments", huge, StatusCode::PAYLOAD_TOO_LARGE, "invalid"),
     ];
     for (method, path, body, status, code) in cases {
         let (actual, answer) = f.call(method, path, body).await;
         assert_eq!((actual, answer["error"]["code"].as_str()), (status, Some(code)), "{path}");
         assert!(answer["error"]["message"].is_string());
     }
+}
+
+/// 只会应答调试命令的假内核；建立调试会话要半秒，好在中途断开。
+const SLOW_KERNEL: &str = r#"#!/bin/bash
+while IFS= read -r -d '' message <&3; do
+  id=${message#*\"id\":}; id=${id%%[,\}]*}
+  result='{}'
+  case $message in *attachToBrowserTarget*) sleep 0.5; result='{"sessionId":"ROOT"}' ;; esac
+  printf '{"id":%s,"result":%s}\0' "$id" "$result" >&4
+  case $message in *Browser.close*) exit 0 ;; esac
+done
+"#;
+
+#[tokio::test]
+async fn leaving_during_the_cdp_handshake_frees_the_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let kernel = dir.path().join("kernel");
+    std::fs::write(&kernel, SLOW_KERNEL).unwrap();
+    std::fs::set_permissions(&kernel, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let f = Fixture::with_kernel(kernel).await;
+    let (_, env) = f.call(Method::POST, "/v1/environments", json!({"name": "a"})).await;
+    let path = format!("/v1/environments/{}", env["id"].as_str().unwrap());
+    let (status, started) = f.call(Method::POST, &format!("{path}/start"), Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let url = started["cdp_url"].as_str().unwrap();
+
+    let first = tokio_tungstenite::connect_async(url);
+    assert!(tokio::time::timeout(Duration::from_millis(200), first).await.is_err());
+
+    // 会话建好后才能释放，所以给一点时间。
+    let mut connected = false;
+    for _ in 0..30 {
+        if tokio_tungstenite::connect_async(url).await.is_ok() {
+            connected = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(connected, "调试名额没有释放");
+    f.call(Method::POST, &format!("{path}/stop"), Value::Null).await;
 }

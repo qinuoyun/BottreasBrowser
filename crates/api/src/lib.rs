@@ -9,7 +9,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, RwLock};
 
 use axum::Router;
-use axum::middleware::from_fn_with_state;
+use axum::middleware::{from_fn, from_fn_with_state};
 use axum::routing::{any, get, post};
 use bottreas_core::Result;
 use bottreas_core::manager::Manager;
@@ -108,6 +108,7 @@ fn router(api: Api) -> Router {
         // 凭票据进入，不看令牌：很多调试客户端只接受一个地址。
         .route("/v1/environments/{id}/cdp", any(relay::connect))
         .merge(authorized)
+        .layer(from_fn(guard::uniform_errors))
         .layer(from_fn_with_state(api.clone(), guard::local_only))
         .with_state(api)
 }
