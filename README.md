@@ -6,6 +6,8 @@
 |---|---|
 | `crates/core` | 主控核心：环境、代理、Chromium 进程、CDP |
 | `crates/api` | 本机 HTTP API |
+| `apps/desktop` | 桌面界面；`src-tauri` 是应用外壳，运行方法见[它的说明](apps/desktop/src-tauri/README.md) |
+| `kernel` | Chromium 内核的补丁、编译脚本和 CI |
 | `e2e` | 用 Playwright 通过 API 操作环境的测试 |
 
 ## 测试

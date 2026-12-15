@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/api"]
+members = ["crates/core", "crates/api", "apps/desktop/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
@@ -9,19 +9,27 @@ rust-version = "1.95"
 publish = false
 
 [workspace.dependencies]
+bottreas-api = { path = "crates/api" }
 bottreas-core = { path = "crates/core" }
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 command-fds = "0.3"
 futures-util = "0.3"
 keyring = { version = "3", features = ["apple-native", "windows-native"] }
+log = "0.4"
 nix = { version = "0.30", features = ["signal"] }
+objc2-web-kit = { version = "0.3", features = ["WKPreferences", "WKWebView", "WKWebViewConfiguration"] }
 rcgen = "0.13"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "socks"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 subtle = "2"
+tauri = { version = "2.13", features = ["tray-icon"] }
+tauri-build = "2.8"
+tauri-plugin-dialog = "2.9"
+tauri-plugin-log = "2.10"
+tauri-plugin-opener = "2.7"
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }

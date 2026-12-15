@@ -28,7 +28,7 @@ pub enum Error {
     Browser(String),
     #[error("还没有安装浏览器内核")]
     KernelMissing,
-    #[error("下载失败：{0}")]
+    #[error("{0}")]
     Network(String),
     #[error("端口 {0} 已被其他程序占用")]
     PortInUse(u16),
