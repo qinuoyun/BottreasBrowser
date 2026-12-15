@@ -110,3 +110,23 @@ test("修改正在使用的代理后，运行中的环境提示重启", async ({
   await expect(envRow(page, "木里家居 德国站")).toContainText("需重启生效");
   await expect(envRow(page, "团团宠物 德国站")).not.toContainText("需重启生效");
 });
+
+test("保存前检测：结果只针对当前填写内容，不写入列表", async ({ page }) => {
+  await simulate(page, (panel) => panel.getByLabel("代理 德国").selectOption("auth"));
+  await page.getByRole("button", { name: "添加代理" }).click();
+  const dialog = page.getByRole("dialog", { name: "添加代理" });
+  const run = dialog.getByRole("button", { name: "代理检测" });
+  await run.click();
+  await expect(dialog.getByText("代理地址不正确")).toBeVisible();
+  await dialog.getByLabel("地址").fill("uk.proxy.example");
+  await dialog.getByLabel("端口").fill("1080");
+  await run.click();
+  await expect(dialog.getByRole("status")).toContainText("可用：");
+  await dialog.getByLabel("地址").fill("de.proxy.example");
+  await expect(dialog.getByRole("status")).toBeEmpty();
+  await dialog.getByLabel("端口").fill("8443");
+  await run.click();
+  await expect(dialog.getByRole("status")).toContainText("代理用户名或密码不正确");
+  await dialog.getByRole("button", { name: "取消" }).click();
+  await expect(page.getByTestId("proxy-row")).toHaveCount(5);
+});

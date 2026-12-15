@@ -43,5 +43,28 @@ export function filterRows(rows: readonly EnvRow[], query: EnvQuery): EnvRow[] {
   });
 }
 
+/** null 表示按创建顺序。 */
+export type EnvSort = { key: "name" | "started"; desc: boolean } | null;
+
+/** 没启动过的总是排在最后。 */
+export function sortRows(rows: readonly EnvRow[], sort: EnvSort): EnvRow[] {
+  if (!sort) return [...rows];
+  const sign = sort.desc ? -1 : 1;
+  return [...rows].sort(({ env: a }, { env: b }) => {
+    if (sort.key === "name") return sign * a.name.localeCompare(b.name, "zh");
+    if (a.last_started_at === null || b.last_started_at === null) {
+      return Number(a.last_started_at === null) - Number(b.last_started_at === null);
+    }
+    return sign * (a.last_started_at - b.last_started_at);
+  });
+}
+
+/** 点表头依次切换：正序、倒序、创建顺序。时间从最近的开始。 */
+export function nextSort(sort: EnvSort, key: "name" | "started"): EnvSort {
+  const first = key === "started";
+  if (sort?.key !== key) return { key, desc: first };
+  return sort.desc === first ? { key, desc: !first } : null;
+}
+
 export const canStart = ({ state }: EnvRow) => state === "stopped" || state === "crashed";
 export const canStop = ({ state }: EnvRow) => state === "running";

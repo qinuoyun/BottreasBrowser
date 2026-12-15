@@ -4,21 +4,24 @@ import {
   canStop,
   EMPTY_QUERY,
   filterRows,
+  nextSort,
+  sortRows,
   type EnvQuery,
   type EnvRow,
+  type EnvSort,
 } from "../../lib/filter";
 import { toBackendError, type EnvView } from "../../platform/types";
 import { useActions, useAppState, useBackend } from "../../state/context";
 import { shownState } from "../../state/store";
-import { Button, Notice, Page, SelectAll } from "../../ui/components";
+import { Button, IconButton, Notice, Page, SelectAll } from "../../ui/components";
 import { Icon } from "../../ui/icons";
+import { Pager, usePager } from "../../ui/Pager";
 import { toast } from "../../ui/toast";
 import { BatchPanel } from "./BatchPanel";
 import { EnvDialog } from "./EnvDialog";
 import { EnvItem } from "./EnvItem";
-import { GroupsDialog } from "./GroupsDialog";
 
-type Open = { type: "new" } | { type: "edit"; env: EnvView } | { type: "groups" } | null;
+type Open = { type: "new" } | { type: "edit"; env: EnvView } | null;
 
 export function EnvironmentsView() {
   const backend = useBackend();
@@ -46,7 +49,11 @@ export function EnvironmentsView() {
       })),
     [environments, pending, proxies, startErrors],
   );
-  const visible = useMemo(() => filterRows(rows, query), [rows, query]);
+  const [sort, setSort] = useState<EnvSort>(null);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const visible = useMemo(() => sortRows(filterRows(rows, query), sort), [rows, query, sort]);
+  const pager = usePager(visible);
+  const pageIds = pager.items.map((row) => row.env.id);
   const tags = useMemo(
     () => [...new Set(environments.flatMap((env) => env.tags))].sort((a, b) => a.localeCompare(b, "zh")),
     [environments],
@@ -56,8 +63,28 @@ export function EnvironmentsView() {
   const startable = selected.filter(canStart);
   const stoppable = selected.filter(canStop);
   const running = rows.filter((row) => row.state === "running").length;
+  const filterCount = [query.group, query.tag, query.status, query.network].filter(Boolean).length;
   const filtered = JSON.stringify(query) !== JSON.stringify(EMPTY_QUERY);
-  const change = (patch: Partial<EnvQuery>) => setQuery((current) => ({ ...current, ...patch }));
+  const change = (patch: Partial<EnvQuery>) => {
+    setQuery((current) => ({ ...current, ...patch }));
+    pager.setPage(1);
+  };
+  const sortHeader = (key: "name" | "started", label: string, className?: string) => {
+    const active = sort?.key === key;
+    return (
+      <span
+        role="columnheader"
+        className={className}
+        data-sort
+        aria-sort={active ? (sort.desc ? "descending" : "ascending") : "none"}
+      >
+        <button type="button" className="sort" onClick={() => setSort(nextSort(sort, key))}>
+          {label}
+          <span className="sort__arrows" aria-hidden="true" />
+        </button>
+      </span>
+    );
+  };
 
   const select = (ids: string[], on: boolean) =>
     setChecked((current) => {
@@ -92,11 +119,31 @@ export function EnvironmentsView() {
 
   return (
     <Page
+      fill
       title="环境"
       subtitle={loaded ? `共 ${rows.length} 个，${running} 个运行中` : "正在读取…"}
       actions={
         <>
-          <Button onClick={() => setOpen({ type: "groups" })}>管理分组</Button>
+          <IconButton icon="refresh" label="刷新" onClick={() => void refresh()} />
+          {rows.length ? (
+            <>
+              <label className="searchbox">
+                <Icon name="search" size={16} />
+                <input
+                  type="search"
+                  data-search
+                  aria-label="搜索环境"
+                  placeholder="搜索名称、备注、标签或 IP"
+                  value={query.text}
+                  onChange={(event) => change({ text: event.target.value })}
+                />
+              </label>
+              <Button aria-expanded={filterOpen} onClick={() => setFilterOpen(!filterOpen)}>
+                <Icon name="filter" size={16} />
+                筛选{filterCount ? ` ${filterCount}` : ""}
+              </Button>
+            </>
+          ) : null}
           <Button variant="primary" onClick={() => setOpen({ type: "new" })}>
             <Icon name="plus" size={16} />
             新建环境
@@ -113,78 +160,104 @@ export function EnvironmentsView() {
       ) : null}
       <BatchPanel />
       {rows.length ? (
-        <section className="card card--flush" aria-label="环境列表">
-          <div className="toolbar" role="search">
-            <label className="searchbox">
-              <Icon name="search" size={16} />
-              <input
-                type="search"
-                data-search
-                aria-label="搜索环境"
-                placeholder="搜索名称、备注、标签或出口 IP"
-                value={query.text}
-                onChange={(event) => change({ text: event.target.value })}
-              />
-            </label>
-            <select
-              className="input"
-              aria-label="按分组筛选"
-              value={query.group}
-              onChange={(event) => change({ group: event.target.value })}
-            >
-              <option value="">全部分组</option>
-              {groups.map((group) => (
-                <option key={group.id} value={group.id}>
-                  {group.name}
-                </option>
-              ))}
-              <option value="none">未分组</option>
-            </select>
-            <select
-              className="input"
-              aria-label="按标签筛选"
-              value={query.tag}
-              onChange={(event) => change({ tag: event.target.value })}
-            >
-              <option value="">全部标签</option>
-              {tags.map((tag) => (
-                <option key={tag}>{tag}</option>
-              ))}
-            </select>
-            <select
-              className="input"
-              aria-label="按状态筛选"
-              value={query.status}
-              onChange={(event) => change({ status: event.target.value as EnvQuery["status"] })}
-            >
-              <option value="">全部状态</option>
-              <option value="running">运行中</option>
-              <option value="stopped">未运行</option>
-              <option value="attention">需要处理</option>
-            </select>
-            <select
-              className="input"
-              aria-label="按网络筛选"
-              value={query.network}
-              onChange={(event) => change({ network: event.target.value as EnvQuery["network"] })}
-            >
-              <option value="">全部网络</option>
-              <option value="direct">直连</option>
-              <option value="proxy">使用代理</option>
-            </select>
-          </div>
-          <div className="selection">
-            <label>
-              <SelectAll
-                label="选择列表中的全部环境"
-                selected={selected.length}
-                total={visible.length}
-                onChange={(all) => select(visible.map((row) => row.env.id), all)}
-              />
-              <span aria-live="polite">
-                {selected.length ? `已选 ${selected.length} 个` : `显示 ${visible.length} 个`}
-              </span>
-            </label>
+        <section className="card tablecard" aria-label="环境列表">
+          {filterOpen ? (
+            <div className="filters" role="group" aria-label="筛选条件">
+              <select
+                className="input"
+                aria-label="按分组筛选"
+                value={query.group}
+                onChange={(event) => change({ group: event.target.value })}
+              >
+                <option value="">全部分组</option>
+                {groups.map((group) => (
+                  <option key={group.id} value={group.id}>
+                    {group.name}
+                  </option>
+                ))}
+                <option value="none">未分组</option>
+              </select>
+              <select
+                className="input"
+                aria-label="按标签筛选"
+                value={query.tag}
+                onChange={(event) => change({ tag: event.target.value })}
+              >
+                <option value="">全部标签</option>
+                {tags.map((tag) => (
+                  <option key={tag}>{tag}</option>
+                ))}
+              </select>
+              <select
+                className="input"
+                aria-label="按状态筛选"
+                value={query.status}
+                onChange={(event) => change({ status: event.target.value as EnvQuery["status"] })}
+              >
+                <option value="">全部状态</option>
+                <option value="running">运行中</option>
+                <option value="stopped">未运行</option>
+                <option value="attention">需要处理</option>
+              </select>
+              <select
+                className="input"
+                aria-label="按网络筛选"
+                value={query.network}
+                onChange={(event) => change({ network: event.target.value as EnvQuery["network"] })}
+              >
+                <option value="">全部网络</option>
+                <option value="direct">直连</option>
+                <option value="proxy">使用代理</option>
+              </select>
+            </div>
+          ) : null}
+          {visible.length ? (
+            <div className="table-scroll">
+              <div role="table" aria-label="环境" className="table table--env">
+                <div role="row" className="table__head">
+                  <span role="columnheader" className="cell-check">
+                    <SelectAll
+                      label="选择本页全部环境"
+                      selected={pageIds.filter((id) => checked.has(id)).length}
+                      total={pageIds.length}
+                      onChange={(all) => select(pageIds, all)}
+                    />
+                  </span>
+                  <span role="columnheader">序号</span>
+                  {sortHeader("name", "环境")}
+                  <span role="columnheader">启停</span>
+                  <span role="columnheader">代理</span>
+                  <span role="columnheader">分组与标签</span>
+                  <span role="columnheader" className="cell-note">
+                    备注
+                  </span>
+                  {sortHeader("started", "最近启动")}
+                  <span role="columnheader">操作</span>
+                </div>
+                {pager.items.map((row, index) => (
+                  <EnvItem
+                    key={row.env.id}
+                    row={row}
+                    index={pager.offset + index + 1}
+                    group={groups.find((group) => group.id === row.env.group_id)}
+                    selected={checked.has(row.env.id)}
+                    onSelect={(on) => select([row.env.id], on)}
+                    onStart={() => void report(row.env, "启动", start)}
+                    onStop={() => void report(row.env, "停止", stop)}
+                    onRestart={() => void report(row.env, "重启", restart)}
+                    onEdit={() => setOpen({ type: "edit", env: row.env })}
+                    onTrash={() => void trash(row.env)}
+                  />
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="empty">
+              <p>没有符合条件的环境。</p>
+              {filtered ? <Button onClick={() => change(EMPTY_QUERY)}>清除筛选</Button> : null}
+            </div>
+          )}
+          <footer className="tablefoot">
             <div className="row-actions">
               <Button
                 size="sm"
@@ -200,41 +273,12 @@ export function EnvironmentsView() {
               >
                 批量停止{stoppable.length ? ` ${stoppable.length} 个` : ""}
               </Button>
+              <span className="muted" aria-live="polite">
+                {selected.length ? `已选 ${selected.length} 个` : ""}
+              </span>
             </div>
-          </div>
-          {visible.length ? (
-            <div role="table" aria-label="环境" className="table table--env">
-              <div role="row" className="table__head">
-                <span role="columnheader">
-                  <span className="sr-only">选择</span>
-                </span>
-                <span role="columnheader">名称</span>
-                <span role="columnheader">分组与标签</span>
-                <span role="columnheader">代理与出口</span>
-                <span role="columnheader">状态</span>
-                <span role="columnheader">操作</span>
-              </div>
-              {visible.map((row) => (
-                <EnvItem
-                  key={row.env.id}
-                  row={row}
-                  group={groups.find((group) => group.id === row.env.group_id)}
-                  selected={checked.has(row.env.id)}
-                  onSelect={(on) => select([row.env.id], on)}
-                  onStart={() => void report(row.env, "启动", start)}
-                  onStop={() => void report(row.env, "停止", stop)}
-                  onRestart={() => void report(row.env, "重启", restart)}
-                  onEdit={() => setOpen({ type: "edit", env: row.env })}
-                  onTrash={() => void trash(row.env)}
-                />
-              ))}
-            </div>
-          ) : (
-            <div className="empty">
-              <p>没有符合条件的环境。</p>
-              {filtered ? <Button onClick={() => setQuery(EMPTY_QUERY)}>清除筛选</Button> : null}
-            </div>
-          )}
+            <Pager pager={pager} />
+          </footer>
         </section>
       ) : loaded ? (
         <section className="card empty">
@@ -245,7 +289,6 @@ export function EnvironmentsView() {
           </Button>
         </section>
       ) : null}
-      {open?.type === "groups" ? <GroupsDialog onClose={() => setOpen(null)} /> : null}
       {open?.type === "new" || open?.type === "edit" ? (
         <EnvDialog
           env={open.type === "edit" ? open.env : null}

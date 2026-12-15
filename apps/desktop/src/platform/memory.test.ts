@@ -156,6 +156,15 @@ describe("代理", () => {
     expect(after).toMatchObject({ last_exit_ip: null, last_exit_country: null });
     expect(after?.last_check_at).toBeGreaterThan(0);
   });
+
+  it("保存前检测不留下任何记录", async () => {
+    const { id } = await backend.createProxy(proxy());
+    const before = await backend.proxies();
+    await expect(backend.testProxy(proxy(), null)).resolves.toHaveProperty("ip");
+    backend.simulate.proxyFault(id, { kind: "auth" });
+    await expect(backend.testProxy(proxy(), id)).rejects.toMatchObject({ code: "proxy_auth" });
+    expect(await backend.proxies()).toEqual(before);
+  });
 });
 
 describe("分组和设置", () => {

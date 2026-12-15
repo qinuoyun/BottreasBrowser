@@ -67,8 +67,10 @@
 | `proxy_update` | `id`、`input: ProxyInput` | `Proxy` | `Manager::update_proxy` | `invalid`、`not_found`、`secret` |
 | `proxy_delete` | `id` | `null` | `Manager::delete_proxy` | `conflict`、`not_found`、`secret` |
 | `proxy_check` | `id` | `CheckResult` | `Manager::check_proxy` | `proxy_*`、`not_found`、`secret` |
+| `proxy_test` | `input: ProxyInput`、`id: string \| null` | `CheckResult` | 待补：核心只能检测已保存的代理 | `invalid`、`proxy_*`、`not_found`、`secret` |
 
-- `password` 只在 `proxy_create`、`proxy_update` 的参数里出现：省略或 `null` 表示不改，`""` 表示清除。返回值里不能有这个字段，参数也不能写进日志。
+- `proxy_test` 检测弹窗里还没保存的内容，不写数据库，也不写钥匙串。`id` 是正在编辑的代理，新建时为 `null`；`password` 省略时用这个代理已保存的密码，`""` 表示不用密码。
+- `password` 只在 `proxy_create`、`proxy_update`、`proxy_test` 的参数里出现：省略或 `null` 表示不改，`""` 表示清除。返回值里不能有这个字段，参数也不能写进日志。
 - 批量导入和批量检测由界面逐个调用，没有单独的命令。
 - 检测失败后 `last_check_at` 有值而 `last_exit_ip` 为 `null`，界面据此显示“检测失败”。
 

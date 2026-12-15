@@ -126,6 +126,11 @@ export interface Backend {
   updateProxy(id: string, input: ProxyInput): Promise<Proxy>;
   deleteProxy(id: string): Promise<void>;
   checkProxy(id: string): Promise<CheckResult>;
+  /**
+   * 检测还没保存的填写内容，不写入任何记录。
+   * 编辑已有代理时传 id，密码省略则用已保存的密码。
+   */
+  testProxy(input: ProxyInput, id: string | null): Promise<CheckResult>;
 
   settings(): Promise<Settings>;
   /** null 恢复默认地址。 */

@@ -89,7 +89,7 @@ function validate(problem: { message: string } | null): void {
 }
 
 /** 同一个代理每次得到同一个出口。地址取自文档专用网段。 */
-function fakeExit(proxy: Proxy): { ip: string; country: string } {
+function fakeExit(proxy: Pick<Proxy, "host" | "port">): { ip: string; country: string } {
   let hash = 0;
   for (const char of proxy.host + proxy.port) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
   const countries = ["US", "DE", "JP", "GB", "SG"];
@@ -385,6 +385,20 @@ export function createMemoryBackend({
     },
 
     checkProxy: (id) => checkExit(id),
+
+    testProxy: async (input, id) => {
+      validate(checkProxyInput(input));
+      if (id !== null) proxyOf(id);
+      const latency = Math.round(jitter(380));
+      await sleep(latency);
+      // 地址和已有代理相同时，出口和模拟的故障也相同。
+      const same = [...proxies.values()].find(
+        ({ host, port }) => host === input.host && port === input.port,
+      );
+      const fault = same && proxyFaults.get(same.id);
+      if (fault) throw proxyFailure(fault);
+      return { ...((same && exits.get(same.id)) ?? fakeExit(input)), latency_ms: latency };
+    },
 
     settings: async () => ({
       check_url: checkUrl,

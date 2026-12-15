@@ -39,15 +39,18 @@ export function Page({
   title,
   subtitle,
   actions,
+  fill,
   children,
 }: {
   title: string;
   subtitle?: ReactNode;
   actions?: ReactNode;
+  /** 列表页占满窗口高度，表格自己滚动。 */
+  fill?: boolean;
   children: ReactNode;
 }) {
   return (
-    <div className="page">
+    <div className={fill ? "page page--fill" : "page"}>
       <header className="page__head">
         <div>
           <h1>{title}</h1>
@@ -189,6 +192,7 @@ export function DialogForm({
   onClose,
   disabled,
   danger,
+  extra,
   children,
 }: {
   submitLabel: string;
@@ -197,6 +201,8 @@ export function DialogForm({
   onClose: () => void;
   disabled?: boolean;
   danger?: boolean;
+  /** 底部左侧的附加操作。 */
+  extra?: ReactNode;
   children: ReactNode;
 }) {
   const [busy, setBusy] = useState(false);
@@ -220,6 +226,7 @@ export function DialogForm({
       <div className="dialog__body">{children}</div>
       {error ? <Notice>{error}</Notice> : null}
       <footer className="dialog__foot">
+        {extra ? <div className="dialog__extra">{extra}</div> : null}
         <Button onClick={onClose}>取消</Button>
         <Button type="submit" variant={danger ? "danger" : "primary"} disabled={busy || disabled}>
           {submitLabel}
