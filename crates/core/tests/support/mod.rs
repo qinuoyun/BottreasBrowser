@@ -1,11 +1,18 @@
-//! 本地模拟的上游代理。要求账号 `user`、密码 `pass`，所有目标都转到同一个网页服务。
+//! 本地模拟的上游代理，和操作真实浏览器的工具。
+//! 代理要求账号 `user`、密码 `pass`，所有目标都转到同一个网页服务。
 #![allow(dead_code)]
 
 use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use bottreas_core::cdp::Cdp;
+use bottreas_core::manager::{Manager, RunState};
 use bottreas_core::model::Scheme;
+use bottreas_core::process::{kill_group, owner};
 use bottreas_core::upstream::{Stream, Upstream, default_tls, tls_with_roots};
+use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::{JoinHandle, JoinSet};
@@ -13,8 +20,17 @@ use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::pki_types::PrivateKeyDer;
 use tokio_rustls::rustls::{RootCertStore, ServerConfig, crypto::aws_lc_rs};
 
-/// 回答任何 HTTP 请求的网页服务，返回出口检测用的 JSON。
+/// 回答任何 HTTP 请求的网页服务，返回出口检测用的 JSON。不允许别的网页读取。
 pub async fn web() -> SocketAddr {
+    serve_web("").await
+}
+
+/// 同上，但和默认检测服务一样允许别的网页读取。
+pub async fn open_web() -> SocketAddr {
+    serve_web("\r\nAccess-Control-Allow-Origin: *").await
+}
+
+async fn serve_web(extra_headers: &'static str) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -24,7 +40,10 @@ pub async fn web() -> SocketAddr {
                 let _ = stream.read(&mut buffer).await;
                 let body = r#"{"ip":"203.0.113.9","country":"HK"}"#;
                 let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close";
-                let response = format!("{head}\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+                let response = format!(
+                    "{head}{extra_headers}\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
                 let _ = stream.write_all(response.as_bytes()).await;
             });
         }
@@ -153,4 +172,44 @@ async fn socks5(
     stream.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
     let mut remote = TcpStream::connect(web).await?;
     copy_bidirectional(&mut stream, &mut remote).await.map(|_| ())
+}
+
+pub async fn pages(cdp: &Cdp) -> Vec<Value> {
+    let result = cdp.call("Target.getTargets", json!({})).await.unwrap();
+    let targets = result["targetInfos"].as_array().unwrap().iter();
+    targets.filter(|t| t["type"] == "page").cloned().collect()
+}
+
+/// 等这个网址的标签页出现，返回它的编号。
+pub async fn wait_page(cdp: &Cdp, url: &str) -> String {
+    for _ in 0..50 {
+        if let Some(page) = pages(cdp).await.iter().find(|page| page["url"] == url) {
+            return page["targetId"].as_str().unwrap().into();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("没有等到 {url}：{:?}", pages(cdp).await);
+}
+
+/// 强制结束浏览器，等主控发现。
+pub async fn crash(manager: &Manager, data_dir: &Path, id: &str) {
+    let dir = data_dir.join("envs").join(id);
+    // 浏览器启动十秒左右才把配置写到磁盘，标签页记录比它早。
+    let preferences = dir.join("Default").join("Preferences");
+    wait_until(|| {
+        std::fs::read_to_string(&preferences).is_ok_and(|text| text.contains(r#""Crashed""#))
+    })
+    .await;
+    kill_group(owner(&dir).unwrap());
+    wait_until(|| manager.environment(id).unwrap().state == RunState::Crashed).await;
+}
+
+async fn wait_until(ready: impl Fn() -> bool) {
+    for _ in 0..300 {
+        if ready() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("等了 30 秒仍不满足条件");
 }

@@ -85,6 +85,23 @@ async fn a_killed_browser_is_crashed_and_others_keep_running() {
 }
 
 #[tokio::test]
+async fn tabs_come_back_after_a_crash() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = manager(dir.path());
+    let mut env = EnvInput::named("a");
+    env.start_url = Some(format!("http://{}/", support::web().await));
+    let id = manager.create_environment(&env).unwrap().env.id;
+    manager.start(&id).await.unwrap();
+    support::crash(&manager, dir.path(), &id).await;
+    // 换掉启动页，确认打开的是恢复的标签页。
+    let before = env.start_url.take().unwrap();
+    manager.update_environment(&id, &env).unwrap();
+    manager.start(&id).await.unwrap();
+    support::wait_page(&manager.cdp(&id).unwrap(), &before).await;
+    manager.stop_all().await;
+}
+
+#[tokio::test]
 async fn proxy_failure_blocks_start_and_changes_ask_for_restart() {
     let dir = tempfile::tempdir().unwrap();
     let manager = manager(dir.path());

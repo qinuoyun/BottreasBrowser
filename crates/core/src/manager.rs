@@ -358,6 +358,9 @@ impl Manager {
             None => None,
         };
 
+        if restore_tabs {
+            forget_crash(&dir)?;
+        }
         let port = forwarder.as_ref().map(Forwarder::port);
         let args = arguments(&env, &dir, port, restore_tabs, &kernel.extra_args);
         let (mut child, cdp) = process::spawn(kernel, &args)?;
@@ -516,6 +519,22 @@ async fn forward(input: &ProxyInput, password: Option<String>) -> Result<Forward
         tls: default_tls(),
     })
     .await
+}
+
+/// 配置里记着异常退出时，Chromium 会忽略 `--restore-last-session`，只开一个新标签页。
+/// 只在浏览器没有运行时调用。
+fn forget_crash(dir: &Path) -> Result<()> {
+    let path = dir.join("Default").join("Preferences");
+    // 启动后很快就崩溃时还没有这个文件。
+    let Ok(text) = std::fs::read_to_string(&path) else { return Ok(()) };
+    let fixed = text.replace(r#""exit_type":"Crashed""#, r#""exit_type":"Normal""#);
+    if fixed != text {
+        // 先写到旁边再换名，中途断电不会毁掉配置。
+        let temporary = path.with_extension("bottreas");
+        std::fs::write(&temporary, fixed)?;
+        std::fs::rename(&temporary, &path)?;
+    }
+    Ok(())
 }
 
 fn arguments(
