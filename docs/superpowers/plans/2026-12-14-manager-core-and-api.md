@@ -1766,6 +1766,7 @@ mod tests {
     #[tokio::test]
     async fn relay_rewrites_ids_and_hides_its_session() {
         let (cdp, mut browser, mut client) = attached().await;
+        cdp.forward(r#"{"method":"没有编号，应忽略"}"#);
         cdp.forward(r#"{"id":1,"method":"Browser.getVersion"}"#);
         let request = browser.next().await;
         assert_eq!(request["sessionId"], "ROOT");
@@ -1982,6 +1983,8 @@ impl Cdp {
     /// 转发外部客户端发来的一条消息。格式不对的直接忽略。
     pub fn forward(&self, text: &str) {
         let Ok(Value::Object(mut message)) = serde_json::from_str::<Value>(text) else { return };
+        // 没有编号就无法对应回复。用 get 取，直接索引会 panic，中继随之卡住。
+        let Some(original_id) = message.get("id").cloned() else { return };
         let mut state = lock(&self.state);
         let RelaySlot::Active(client) = &state.relay else { return };
         let session = match message.get("sessionId") {
@@ -1989,7 +1992,7 @@ impl Cdp {
             _ => None,
         };
         let target = session.clone().unwrap_or_else(|| client.root.clone());
-        let pending = Pending::Relay { id: message["id"].clone(), session };
+        let pending = Pending::Relay { id: original_id, session };
         let Ok(id) = state.register(pending) else { return };
         message.insert("id".into(), id.into());
         message.insert("sessionId".into(), target.into());
@@ -2126,6 +2129,7 @@ mod tests {
     #[tokio::test]
     async fn relay_rewrites_ids_and_hides_its_session() {
         let (cdp, mut browser, mut client) = attached().await;
+        cdp.forward(r#"{"method":"没有编号，应忽略"}"#);
         cdp.forward(r#"{"id":1,"method":"Browser.getVersion"}"#);
         let request = browser.next().await;
         assert_eq!(request["sessionId"], "ROOT");
