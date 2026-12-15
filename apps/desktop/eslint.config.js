@@ -14,4 +14,9 @@ export default defineConfig(
       "@typescript-eslint/no-misused-promises": ["error", { checksVoidReturn: { attributes: false } }],
     },
   },
+  {
+    // 内存后端和测试用 async 把同步抛出的错误变成拒绝，与真实后端一致。
+    files: ["src/platform/memory.ts", "**/*.test.ts"],
+    rules: { "@typescript-eslint/require-await": "off" },
+  },
 );

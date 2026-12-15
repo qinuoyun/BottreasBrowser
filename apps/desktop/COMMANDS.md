@@ -154,5 +154,6 @@ interface KernelStatus {
 - **退出**：有环境在运行时用系统对话框确认，再调用 `Manager::stop_all`。不经过网页，网页无响应时也能退出。
 - **回收站到期清理**：启动时和每天调用一次 `Manager::purge_expired`。
 - **标题栏**：macOS 用 `titleBarStyle: "Overlay"` 加 `hiddenTitle: true`。界面在顶部留了 28px，并标了 `data-tauri-drag-region`，需要 `core:window:allow-start-dragging` 权限。建议窗口最小宽度 720、默认 1180×780。
+- **Tab 键**：macOS 的 WKWebView 默认只在输入框之间切换。要让按钮和链接也能用 Tab 到达，需把 `WKPreferences.tabFocusesLinks` 设为 `true`，接线后要在真机上验证。
 - **开发地址**：`devUrl` 用 `http://127.0.0.1:1430`，`frontendDist` 用 `../dist`。
 - **内容安全策略**：界面不加载任何外部资源，可以用 `default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost`。

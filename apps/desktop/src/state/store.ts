@@ -50,20 +50,20 @@ export interface AppState {
   checks: Readonly<Record<string, ProxyCheck>>;
   batch: Batch | null;
 
-  refresh(): Promise<void>;
-  setKernel(kernel: KernelStatus): void;
+  refresh: () => Promise<void>;
+  setKernel: (kernel: KernelStatus) => void;
   /** 返回失败原因；成功或被取消时返回 null。 */
-  start(id: string): Promise<BackendError | null>;
-  stop(id: string): Promise<BackendError | null>;
-  restart(id: string): Promise<BackendError | null>;
-  startMany(ids: readonly string[]): Promise<void>;
-  stopMany(ids: readonly string[]): Promise<void>;
+  start: (id: string) => Promise<BackendError | null>;
+  stop: (id: string) => Promise<BackendError | null>;
+  restart: (id: string) => Promise<BackendError | null>;
+  startMany: (ids: readonly string[]) => Promise<void>;
+  stopMany: (ids: readonly string[]) => Promise<void>;
   /** 不再启动还在排队的。 */
-  cancelBatch(): void;
-  dismissBatch(): void;
-  checkProxies(ids: readonly string[]): Promise<{ ok: number; failed: number }>;
+  cancelBatch: () => void;
+  dismissBatch: () => void;
+  checkProxies: (ids: readonly string[]) => Promise<{ ok: number; failed: number }>;
   /** 代理改过之后，旧的检测结果不再算数。 */
-  forgetCheck(id: string): void;
+  forgetCheck: (id: string) => void;
 }
 
 export type AppStore = StoreApi<AppState>;
@@ -73,8 +73,7 @@ export function shownState(env: EnvView, pending: AppState["pending"]): ShownSta
 }
 
 function without<T>(record: Readonly<Record<string, T>>, id: string): Record<string, T> {
-  const { [id]: _, ...rest } = record;
-  return rest;
+  return Object.fromEntries(Object.entries(record).filter(([key]) => key !== id));
 }
 
 export function createAppStore(backend: Backend): AppStore {
@@ -107,23 +106,33 @@ export function createAppStore(backend: Backend): AppStore {
 
     type Outcome = { status: "ok" } | { status: "cancelled" } | { status: "failed"; error: BackendError };
 
+    async function settle(id: string) {
+      await get().refresh();
+      setPending(id, null);
+    }
+
     async function startOne(id: string, signal?: AbortSignal): Promise<Outcome> {
       setPending(id, "queued");
       set(({ startErrors }) => ({ startErrors: without(startErrors, id) }));
       try {
-        await starts.run(() => {
+        await starts.run(async () => {
           setPending(id, "starting");
-          return backend.startEnvironment(id);
+          try {
+            await backend.startEnvironment(id);
+          } finally {
+            // 先更新显示再让出位置，否则界面上会短暂多出一个启动中的。
+            await settle(id);
+          }
         }, signal);
         return { status: "ok" };
       } catch (reason) {
-        if (signal?.aborted && reason === signal.reason) return { status: "cancelled" };
+        if (signal?.aborted && reason === signal.reason) {
+          setPending(id, null);
+          return { status: "cancelled" };
+        }
         const error = toBackendError(reason);
         set(({ startErrors }) => ({ startErrors: { ...startErrors, [id]: error } }));
         return { status: "failed", error };
-      } finally {
-        await get().refresh();
-        setPending(id, null);
       }
     }
 
@@ -135,8 +144,7 @@ export function createAppStore(backend: Backend): AppStore {
       } catch (reason) {
         return { status: "failed", error: toBackendError(reason) };
       } finally {
-        await get().refresh();
-        setPending(id, null);
+        await settle(id);
       }
     }
 

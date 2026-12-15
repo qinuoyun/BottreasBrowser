@@ -34,17 +34,17 @@ export type EnvFault = "locked" | "timeout";
 
 /** 演示面板和测试用的故障开关。 */
 export interface Simulator {
-  crash(id: string): void;
+  crash: (id: string) => void;
   /** 影响之后的检测和启动；正在用它的环境立即显示代理异常。null 表示恢复。 */
-  proxyFault(id: string, fault: ProxyError | null): void;
-  proxyFaultOf(id: string): ProxyError | null;
+  proxyFault: (id: string, fault: ProxyError | null) => void;
+  proxyFaultOf: (id: string) => ProxyError | null;
   /** 让下一次启动失败。 */
-  environmentFault(id: string, fault: EnvFault): void;
-  kernel(state: "ready" | "missing" | "corrupt"): void;
-  keychainDenied(denied: boolean): void;
-  portBusy(busy: boolean): void;
-  diskFull(full: boolean): void;
-  hasPassword(proxyId: string): boolean;
+  environmentFault: (id: string, fault: EnvFault) => void;
+  kernel: (state: "ready" | "missing" | "corrupt") => void;
+  keychainDenied: (denied: boolean) => void;
+  portBusy: (busy: boolean) => void;
+  diskFull: (full: boolean) => void;
+  hasPassword: (proxyId: string) => boolean;
 }
 
 export interface MemoryBackend extends Backend {
