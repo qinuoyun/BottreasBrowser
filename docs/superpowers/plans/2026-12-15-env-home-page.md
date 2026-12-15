@@ -1,6 +1,6 @@
 # 环境首页 Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** 没有设置启动页的环境，打开后先看到自己的名称、出口 IP 和代理。
 
@@ -38,7 +38,7 @@
 
 ## 准备
 
-- [ ] **合并 main，准备 Chromium**
+- [x] **合并 main，准备 Chromium**
 
 ```bash
 git merge main
@@ -66,7 +66,7 @@ Expected: 没有冲突，现有测试全部通过。没有这个 Chromium 时按
   - `support::crash(manager: &Manager, data_dir: &Path, id: &str)`
 - Produces：`fn forget_crash(dir: &Path) -> Result<()>`，`dir` 是环境的数据目录
 
-- [ ] **Step 1: 写共用工具和失败的测试**
+- [x] **Step 1: 写共用工具和失败的测试**
 
 ```diff
 diff --git a/crates/core/tests/browser.rs b/crates/core/tests/browser.rs
@@ -200,12 +200,12 @@ index 345eccc..7645dc8 100644
 
 `support::open_web` 在 Task 3 才用到；文件开头已有 `#![allow(dead_code)]`。
 
-- [ ] **Step 2: 确认测试失败**
+- [x] **Step 2: 确认测试失败**
 
 Run: `cargo test -p bottreas-core --test browser tabs_come_back_after_a_crash`
 Expected: FAIL，`没有等到 http://127.0.0.1:…`，列出的标签页是 `chrome://newtab/`。约 16 秒。
 
-- [ ] **Step 3: 启动前改掉异常退出标记**
+- [x] **Step 3: 启动前改掉异常退出标记**
 
 ```diff
 diff --git a/crates/core/src/manager.rs b/crates/core/src/manager.rs
@@ -247,12 +247,12 @@ index f4fe55a..3e25f79 100644
      dir: &Path,
 ```
 
-- [ ] **Step 4: 确认通过**
+- [x] **Step 4: 确认通过**
 
 Run: `cargo test -p bottreas-core --test browser`
 Expected: 11 passed。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add crates/core
@@ -279,7 +279,7 @@ git commit -m "fix(core): restore tabs after a browser crash"
   - `Checked::new(result: Result<CheckResult>) -> Checked`
   - `Manager::check_exit(&self, proxy: &Proxy, forwarder: &Forwarder) -> Result<CheckResult>`，由传编号改为传代理
 
-- [ ] **Step 1: 加依赖和模块**
+- [x] **Step 1: 加依赖和模块**
 
 ```diff
 diff --git a/crates/core/Cargo.toml b/crates/core/Cargo.toml
@@ -317,7 +317,7 @@ index ee73388..832cd4e 100644
 
 `Cargo.lock` 在下次编译时自动更新，一并提交。
 
-- [ ] **Step 2: 写测试**
+- [x] **Step 2: 写测试**
 
 新建 `crates/core/src/home.rs`，先只放测试：
 
@@ -501,12 +501,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 3: 确认失败**
+- [x] **Step 3: 确认失败**
 
 Run: `cargo test -p bottreas-core --lib home`
 Expected: 编译失败，找不到 `Home`、`Link`、`Checked` 等类型。
 
-- [ ] **Step 4: 开放管理器里需要的方法**
+- [x] **Step 4: 开放管理器里需要的方法**
 
 `check_exit` 改为接收建立转发器时读到的代理。检测期间代理可能已被修改或删除，这时结果不属于现在的代理，不写入数据库。
 
@@ -589,7 +589,7 @@ index 3e25f79..e50cd30 100644
  
 ```
 
-- [ ] **Step 5: 写页面**
+- [x] **Step 5: 写页面**
 
 新建 `crates/core/src/home.html`。数据一律用 `textContent` 写入；`{{nonce}}` 由服务端替换。
 
@@ -759,7 +759,7 @@ index 3e25f79..e50cd30 100644
 </html>
 ```
 
-- [ ] **Step 6: 写服务**
+- [x] **Step 6: 写服务**
 
 放在 `crates/core/src/home.rs` 里、测试的前面：
 
@@ -997,12 +997,12 @@ fn not_running() -> Error {
 }
 ```
 
-- [ ] **Step 7: 确认通过**
+- [x] **Step 7: 确认通过**
 
 Run: `cargo test -p bottreas-core --lib home`
 Expected: 4 passed。
 
-- [ ] **Step 8: 提交**
+- [x] **Step 8: 提交**
 
 ```bash
 git add Cargo.lock crates/core
@@ -1021,7 +1021,7 @@ git commit -m "feat(core): serve a local home page for each environment"
 - Consumes：Task 1 的测试工具；Task 2 的 `Home`、`Link`、`Checked`
 - Produces：`enum FirstPage { Url(String), Restore, NewTab }`，取代 `arguments` 的 `restore_tabs: bool`
 
-- [ ] **Step 1: 写失败的测试**
+- [x] **Step 1: 写失败的测试**
 
 新建 `crates/core/tests/home.rs`：
 
@@ -1253,12 +1253,12 @@ async fn a_restored_home_still_works_after_a_crash() {
 }
 ```
 
-- [ ] **Step 2: 确认失败**
+- [x] **Step 2: 确认失败**
 
 Run: `cargo test -p bottreas-core --test home --no-fail-fast`
 Expected: 4 failed、1 passed。已通过的是 `a_start_page_replaces_the_home`，它保证原有行为不变。
 
-- [ ] **Step 3: 接入启动流程**
+- [x] **Step 3: 接入启动流程**
 
 要点：
 
@@ -1496,12 +1496,12 @@ index e50cd30..bca6f49 100644
  }
 ```
 
-- [ ] **Step 4: 确认通过**
+- [x] **Step 4: 确认通过**
 
 Run: `cargo test -p bottreas-core -p bottreas-api --no-fail-fast`
 Expected: 全部通过，其中 `tests/home.rs` 5 passed。恢复标签页的两项各要约 11 秒，因为浏览器启动约 10 秒后才写配置。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add crates/core
@@ -1516,7 +1516,7 @@ git commit -m "feat(core): open the home page when no start page is set"
 - Modify: `apps/desktop/src/views/environments/EnvDialog.tsx`
 - Modify: `apps/desktop/src/views/settings/SettingsView.tsx`
 
-- [ ] **Step 1: 改两处说明**
+- [x] **Step 1: 改两处说明**
 
 ```diff
 diff --git a/apps/desktop/src/views/environments/EnvDialog.tsx b/apps/desktop/src/views/environments/EnvDialog.tsx
@@ -1549,7 +1549,7 @@ index 966ed22..37c9cc9 100644
        <form
 ```
 
-- [ ] **Step 2: 跑全部自动检查**
+- [x] **Step 2: 跑全部自动检查**
 
 ```bash
 cargo fmt --all --check
@@ -1562,14 +1562,14 @@ WEBKIT_PATH="$HOME/Library/Caches/ms-playwright/webkit-2336/pw_run.sh" npm run t
 
 Expected: 全部通过，其中界面测试 86 passed。本机没有 Playwright 1.65.2 对应的 WebKit，不设 `WEBKIT_PATH` 时所有 `[webkit]` 用例会报 `Executable doesn't exist`，这不是代码问题。
 
-- [ ] **Step 3: 提交**
+- [x] **Step 3: 提交**
 
 ```bash
 git add apps/desktop
 git commit -m "docs(desktop): explain what opens without a start page"
 ```
 
-- [ ] **Step 4: 在真实窗口里人工检查**
+- [ ] **Step 4: 在真实窗口里人工检查**（部分完成，结果见文末）
 
 自动测试都用无界面模式，这一步不能省。按 `apps/desktop/src-tauri/README.md` 启动应用，用临时的数据目录，不要用真实账号：
 
@@ -1588,3 +1588,13 @@ git commit -m "docs(desktop): explain what opens without a start page"
 | 抓包确认断开代理后没有直连流量（设计第 9 节第 3 条） | 需要隔离网络。自动测试能证明转发器不直连，抓包随第一阶段的发布验收一起做 |
 | 用自有内核重跑 | 内核还没有编译出来 |
 | Windows | 第一阶段核心只支持 macOS |
+
+## 真实窗口检查结果（2026-12-15）
+
+| 项目 | 结果 |
+|---|---|
+| 1. 直连环境的首页 | 首页打开，标题正确。窗口在查看前已被关闭，没有看到页面上的出口 IP |
+| 2. 系统代理下的 IP 是否一致 | 没做，当时系统代理没有开启 |
+| 3. 代理环境的首页 | 显示了代理的出口 IP。没做停掉代理后的“重新检测”，自动测试有覆盖 |
+| 4. 强制结束后恢复 | 没做，自动测试有覆盖 |
+| 5. 深浅色和键盘操作 | 没做 |

@@ -1,6 +1,6 @@
 # 环境概述 Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** 在编辑窗口和环境首页只读显示网站在这个环境里实际读到的值。
 
@@ -32,9 +32,9 @@
 - `Store::overview(&self, id: &str) -> Result<Option<Overview>>`
 - `process::device_name() -> Option<String>`
 
-- [ ] 写测试：第 1 版数据库升级后环境还在；没读到时保留旧值并标记 `stale`；从未读到返回 `None`；完整的值生成 26 行，空值全部显示“读不到”而不出错；软件渲染的判断。
-- [ ] 确认失败，实现，确认通过。
-- [ ] 提交 `feat(core): store what websites can read in an environment`
+- [x] 写测试：第 1 版数据库升级后环境还在；没读到时保留旧值并标记 `stale`；从未读到返回 `None`；完整的值生成 26 行，空值全部显示“读不到”而不出错；软件渲染的判断。
+- [x] 确认失败，实现，确认通过。
+- [x] 提交 `feat(core): store what websites can read in an environment`
 
 ## Task 2: 启动时读取
 
@@ -45,10 +45,10 @@
 - `Manager::overview(&self, id: &str) -> Result<Option<Overview>>`
 - 首页新增 `GET probe`、`POST report`；`data` 增加 `overview` 和 `reading`
 
-- [ ] 写测试（不用浏览器）：没在读取时 `probe` 和 `report` 返回 404；来源不对 403；超过 32 KB 413；只收一次；多余字段不保存。
-- [ ] 写测试（真实 Chromium）：直连、代理、有启动页都能读到；标签页数量不变，历史记录里没有读取页；和普通标签页读到的值一致；外部客户端能接入；首页显示概述。
-- [ ] 确认失败，实现，确认通过。
-- [ ] 提交 `feat(core): read what websites see each time an environment starts`
+- [x] 写测试（不用浏览器）：没在读取时 `probe` 和 `report` 返回 404；来源不对 403；超过 32 KB 413；只收一次；多余字段不保存。
+- [x] 写测试（真实 Chromium）：直连、代理、有启动页都能读到；标签页数量不变，历史记录里没有读取页；和普通标签页读到的值一致；外部客户端能接入；首页显示概述。
+- [x] 确认失败，实现，确认通过。
+- [x] 提交 `feat(core): read what websites see each time an environment starts`
 
 ## Task 3: 应用里的概述面板
 
@@ -58,11 +58,24 @@
 - 命令 `env_overview`，参数 `id`，返回 `Overview | null`
 - `Backend.overview(id: string): Promise<Overview | null>`
 
-- [ ] 写测试：新建时没有面板；从未启动过显示“启动环境后可见”；启动后出现内容；没读到时显示旧值和提示；窄窗口移到表单下方；axe 检查。
-- [ ] 确认失败，实现，确认通过。
-- [ ] 提交 `feat(desktop): show the environment overview when editing`
+- [x] 写测试：新建时没有面板；从未启动过显示“启动环境后可见”；启动后出现内容；没读到时显示旧值和提示；窄窗口移到表单下方；axe 检查。
+- [x] 确认失败，实现，确认通过。
+- [x] 提交 `feat(desktop): show the environment overview when editing`
 
 ## Task 4: 整体验证
 
-- [ ] 整个工作区的 fmt、clippy、测试，`e2e`，`npm run check`，`npm run test:ui`。
-- [ ] 真实窗口：用临时数据目录启动应用，检查首页计划 Task 4 第 4 步的各项，以及启动时看不到多余的标签页、窗口和权限弹窗。结果写在本文末尾。
+- [x] 整个工作区的 fmt、clippy、测试，`e2e`，`npm run check`，`npm run test:ui`。
+- [x] 真实窗口：用临时数据目录启动应用，检查首页计划 Task 4 第 4 步的各项，以及启动时看不到多余的标签页、窗口和权限弹窗。结果写在本文末尾。
+
+## 验证结果（2026-12-15）
+
+自动检查全部通过：整个工作区的 fmt、clippy、测试，`e2e`，`npm run check`，以及 Chromium 和 WebKit 共 100 项界面测试。
+
+真实窗口用调试包、临时数据目录和 Chrome for Testing 159.0.8154.6 检查：
+
+- 第 1 版数据库在应用启动时升级成功，旧环境还在，留有备份。
+- 直连和代理两个环境先后启动，各用约 0.6 秒读完，26 项都读到了。
+- 代理环境启动时，每 50 毫秒查一次窗口列表，只出现过一个窗口；窗口里只有一个标签页，没有权限弹窗。
+- 首页显示代理出口 IP 和概述，编辑窗口也能看到概述。
+
+没有验证：自有内核 160（还没有编译出来）。首页计划里需要手动操作的几项见该计划末尾。
