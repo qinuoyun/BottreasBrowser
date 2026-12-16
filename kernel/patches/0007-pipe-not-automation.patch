@@ -5,7 +5,7 @@
   --remote-debugging-port=0 的行为不变。
 影响文件:
   content/child/runtime_features.cc
-验证: 能应用到 160.0.8195.20 的源码。未编译，效果未实测。
+验证: 已在 macOS arm64 和 Windows x64 上编译，效果在 macOS 测试包（包序号 2）上实测通过。
 
 diff --git a/content/child/runtime_features.cc b/content/child/runtime_features.cc
 index 73d5f4a2260e..a334f47fbd59 100644

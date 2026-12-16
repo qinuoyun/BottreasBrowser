@@ -35,7 +35,7 @@
 | 0004 关闭大模型执行、质量日志等 | 是 | 未实测 |
 | 0005 关闭自动填充服务器 | 是 | 未实测 |
 | 0006 关闭定时查询时间 | 是 | 未实测 |
-| 0007 管道调试不标记为自动化 | 是 | 未实测 |
+| 0007 管道调试不标记为自动化 | 是 | 只用管道时 `navigator.webdriver` 为 `false`；加 `--enable-automation`，或调用 `Emulation.setAutomationOverride` 后为 `true`，断开后恢复 `false` |
 
 0007 要在有界面模式下检查 `navigator.webdriver`（`--headless` 本身会设为 `true`）：只带 `--remote-debugging-pipe` 时为 `false`；
 加上 `--enable-automation` 时为 `true`；对页面会话调用 `Emulation.setAutomationOverride` 后为 `true`，断开会话后恢复 `false`。
