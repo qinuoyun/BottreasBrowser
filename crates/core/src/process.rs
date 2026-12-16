@@ -41,12 +41,16 @@ impl Kernel {
 
 /// 启动 Chromium，并把调试管道接到它的 3、4 号文件描述符。
 /// 子进程自成一个进程组，组号就是它的进程号。
-pub fn spawn(kernel: &Kernel, args: &[OsString]) -> Result<(Child, Cdp)> {
+///
+/// 崩溃记录写到环境目录里。macOS 和 Linux 上它不跟随 `--user-data-dir`，不设这个变量就会
+/// 写到所有环境共用的目录；Windows 上本来就跟随，也不读这个变量。
+pub fn spawn(kernel: &Kernel, dir: &Path, args: &[OsString]) -> Result<(Child, Cdp)> {
     let (child_reads, we_write) = std::io::pipe()?;
     let (we_read, child_writes) = std::io::pipe()?;
     let mut command = StdCommand::new(&kernel.executable);
     command
         .args(args)
+        .env("BREAKPAD_DUMP_LOCATION", dir.join("Crashpad"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

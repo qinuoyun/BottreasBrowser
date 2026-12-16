@@ -66,6 +66,33 @@ async fn environments_are_isolated_and_remember_logins() {
     assert_eq!(manager.environment(&b).unwrap().state, RunState::Stopped);
 }
 
+/// 崩溃记录默认写到所有环境共用的目录，要各写各的。
+#[tokio::test]
+async fn crash_reports_stay_in_each_environment() {
+    let dir = tempfile::tempdir().unwrap();
+    // macOS 的临时目录是软链接，命令行里显示的是真实路径。
+    let data_dir = dir.path().canonicalize().unwrap();
+    let manager = manager(&data_dir);
+    for name in ["a", "b"] {
+        let id = manager.create_environment(&EnvInput::named(name)).unwrap().env.id;
+        manager.start(&id).await.unwrap();
+        let env_dir = data_dir.join("envs").join(&id);
+        // 记录崩溃的是另一个进程，不在浏览器的进程组里，只能按命令行里的目录找。
+        let ps = std::process::Command::new("/bin/ps")
+            .args(["-A", "-ww", "-o", "command="])
+            .output()
+            .unwrap();
+        let ps = String::from_utf8_lossy(&ps.stdout).to_string();
+        let database = format!("--database={} ", env_dir.join("Crashpad").display());
+        assert!(
+            ps.lines().any(|line| line.contains("crashpad_handler") && line.contains(&database)),
+            "没有进程把崩溃记录写到 {database}"
+        );
+        assert!(env_dir.join("Crashpad").is_dir());
+    }
+    manager.stop_all().await;
+}
+
 #[tokio::test]
 async fn a_killed_browser_is_crashed_and_others_keep_running() {
     let dir = tempfile::tempdir().unwrap();

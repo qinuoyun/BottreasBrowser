@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::File;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::json;
@@ -197,10 +198,7 @@ impl Manager {
         if env.deleted_at.is_none() {
             return Err(Error::Conflict("请先把环境移入回收站".into()));
         }
-        match std::fs::remove_dir_all(self.env_dir(&env.id)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-            _ => {}
-        }
+        remove_data(&self.env_dir(&env.id))?;
         self.store.purge_environment(&env.id)
     }
 
@@ -431,7 +429,7 @@ impl Manager {
 
         let port = forwarder.as_ref().map(|f| f.port());
         let args = arguments(&env, &dir, port, first_page, &kernel.extra_args);
-        let (mut child, cdp) = process::spawn(kernel, &args)?;
+        let (mut child, cdp) = process::spawn(kernel, &dir, &args)?;
         let pid = child.id().ok_or_else(|| Error::Browser("浏览器启动后立即退出".into()))?;
         let ready = timeout(READY_TIMEOUT, async {
             loop {
@@ -598,6 +596,21 @@ impl Manager {
     }
 }
 
+/// 删除环境目录。浏览器退出后，记录崩溃的进程还会在里面收尾片刻，
+/// 删除时可能遇到“目录非空”，稍等再删。
+fn remove_data(dir: &Path) -> std::io::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match std::fs::remove_dir_all(dir) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(e) if e.kind() == ErrorKind::DirectoryNotEmpty && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            result => return result,
+        }
+    }
+}
+
 async fn forward(input: &ProxyInput, password: Option<String>) -> Result<Forwarder> {
     Forwarder::start(Upstream {
         scheme: input.scheme,
@@ -626,7 +639,7 @@ fn forget_crash(dir: &Path) -> Result<()> {
     let fixed = match std::fs::read_to_string(&path) {
         Ok(text) if text.contains(CRASHED) => text.replace(CRASHED, NORMAL),
         // 首次启动约十秒内就崩溃时，标签页已有记录，配置还没写。
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound && profile.is_dir() => {
+        Err(error) if error.kind() == ErrorKind::NotFound && profile.is_dir() => {
             format!(r#"{{"profile":{{{NORMAL}}}}}"#)
         }
         _ => return Ok(()),
@@ -719,6 +732,32 @@ mod tests {
     #[test]
     fn name_cannot_add_a_flag_and_sandbox_stays_on() {
         assert!(!args(None, FirstPage::NewTab).contains(&"--no-sandbox".into()));
+    }
+
+    #[test]
+    fn removing_data_waits_for_a_process_that_is_still_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("env");
+        std::fs::create_dir_all(data.join("Crashpad")).unwrap();
+        let busy = data.join("Crashpad");
+        let (started, wait) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            let end = Instant::now() + Duration::from_millis(300);
+            for n in 0.. {
+                if Instant::now() > end || std::fs::write(busy.join(n.to_string()), "").is_err() {
+                    break;
+                }
+                if n == 100 {
+                    started.send(()).unwrap();
+                }
+            }
+        });
+        wait.recv().unwrap();
+        remove_data(&data).unwrap();
+        writer.join().unwrap();
+        assert!(!data.exists());
+        // 没启动过的环境没有目录。
+        remove_data(&data).unwrap();
     }
 
     #[test]

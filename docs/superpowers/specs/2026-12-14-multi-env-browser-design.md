@@ -130,6 +130,8 @@ logs/
 
 保留 Chromium 沙箱，任何情况下都不加 `--no-sandbox`。
 
+崩溃记录写到 `<环境目录>/Crashpad`。macOS 和 Linux 上它不跟随 `--user-data-dir`，启动时要设置环境变量 `BREAKPAD_DUMP_LOCATION`；Windows 上本来就跟随。
+
 没有设置启动页时打开环境首页，显示环境名称和出口 IP，见[环境首页设计](2026-12-15-env-home-page-design.md)。
 
 ### 停止与异常
