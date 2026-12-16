@@ -3,8 +3,8 @@
 以 Extended Stable 为基线、带少量补丁的完整 Chromium。设计见
 [多账号环境设计](../docs/superpowers/specs/2026-12-14-multi-env-browser-design.md) 第 8 节。
 
-> **还没有验证过任何平台的浏览器能运行。** 补丁能应用到基线源码，脚本逻辑有测试。截至 2026-12-15，Linux 已在 CI 上编译完成，
-> 但还没有打包和运行过；macOS 和 Windows 通过了 `gn gen`，还在编译。
+> **状态（2026-12-15）**：macOS 测试包已在 Apple 芯片的 Mac 上启动过，网页、沙箱、Cookie 保留、中文界面和环境标识都正常。
+> Linux 测试包只运行过 `--version`，没有打开过界面。Windows 还在编译。正式签名、公证和真实钥匙串都没有验证过。
 
 支持 `macos-arm64`、`windows-x64` 和 `linux-x64`，三者用同一个源码标签和同一组补丁。Mac Intel 和 Linux arm64 还没有支持。
 
