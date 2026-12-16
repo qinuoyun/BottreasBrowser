@@ -43,6 +43,12 @@ class CliTest(unittest.TestCase):
         (self.dir / name).write_bytes(b"changed")
         self.assertIn("不符", run(*verify).stderr)
 
+    def test_package_name_needs_no_third_party_module(self):
+        # 打包任务的机器上没有安装 requirements.txt。
+        (self.dir / "cryptography.py").write_text("raise ImportError('没有安装')\n", "utf-8")
+        result = run("package-name", "--platform", "linux-x64", "--build", 1, PYTHONPATH=str(self.dir))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_private_key_stays_out_of_the_repository(self):
         target = KERNEL_DIR / "never.pem"
         self.assertIn("仓库", run("keygen", target).stderr)

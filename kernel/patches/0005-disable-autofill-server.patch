@@ -3,7 +3,7 @@
   自动填充本身仍可用。
 影响文件:
   components/autofill/core/common/autofill_debug_features.cc
-验证: 能应用到 160.0.8195.20 的源码。未编译。
+验证: 能应用到 160.0.8195.20 的源码。已在 macOS arm64 和 Linux x64 上编译。
 
 diff --git a/components/autofill/core/common/autofill_debug_features.cc b/components/autofill/core/common/autofill_debug_features.cc
 index 6acf5c60ef7d..c4da98e086e6 100644

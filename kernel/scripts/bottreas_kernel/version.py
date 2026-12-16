@@ -30,6 +30,11 @@ class Version(NamedTuple):
         return ".".join(map(str, self))
 
 
+def package_name(version: str, build: int, platform: str) -> str:
+    """内核包的文件名。放在这里而不是 manifest：打包的机器上没有安装 cryptography。"""
+    return f"bottreas-kernel-{Version.parse(version)}-{build}-{platform}.zip"
+
+
 def http_get(url: str) -> bytes:
     request = urllib.request.Request(url, headers={"User-Agent": "kernel-build"})
     with urllib.request.urlopen(request, timeout=60) as response:

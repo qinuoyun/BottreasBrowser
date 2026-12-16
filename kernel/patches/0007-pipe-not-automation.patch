@@ -1,0 +1,21 @@
+标题: 管道调试不再单独标记为受自动化控制
+目的: 主控用 --remote-debugging-pipe 管理浏览器进程，用户手动使用时页面并没有被自动化，
+  navigator.webdriver 不应为 true。脚本经主控 API 操作页面时，由主控用 CDP 的
+  Emulation.setAutomationOverride 设回 true。--enable-automation、--headless 和
+  --remote-debugging-port=0 的行为不变。
+影响文件:
+  content/child/runtime_features.cc
+验证: 能应用到 160.0.8195.20 的源码。未编译，效果未实测。
+
+diff --git a/content/child/runtime_features.cc b/content/child/runtime_features.cc
+index 73d5f4a2260e..a334f47fbd59 100644
+--- a/content/child/runtime_features.cc
++++ b/content/child/runtime_features.cc
+@@ -338,7 +338,6 @@ void SetRuntimeFeaturesFromCommandLine(const base::CommandLine& command_line) {
+       // End of Stable Features
+       {wrf::EnableAutomationControlled, switches::kEnableAutomation, true},
+       {wrf::EnableAutomationControlled, switches::kHeadless, true},
+-      {wrf::EnableAutomationControlled, switches::kRemoteDebuggingPipe, true},
+       {wrf::EnableFileSystem, switches::kDisableFileSystem, false},
+       {wrf::EnableNetInfoDownlinkMax,
+        switches::kEnableNetworkInformationDownlinkMax, true},

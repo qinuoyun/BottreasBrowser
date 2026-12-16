@@ -32,11 +32,12 @@ class PatchesTest(unittest.TestCase):
         self.src = Path(tmp.name) / "src"
         self.dir.mkdir()
         self.src.mkdir()
-        (self.src / "a.txt").write_text("one\n")
+        (self.src / "a.txt").write_text("one\n", newline="\n")
 
     def write(self, name, old="one", new="two", file="a.txt", head=None):
         text = (head or HEAD.format(files=file)) + DIFF.format(file=file, old=old, new=new)
-        (self.dir / name).write_text(text, "utf-8")
+        # 仓库里的补丁固定用 LF，Windows 上也不能写成 CRLF。
+        (self.dir / name).write_text(text, "utf-8", newline="\n")
 
     def test_applies_in_order_and_only_once(self):
         self.write("0001-a.patch")
@@ -86,7 +87,7 @@ class PatchesTest(unittest.TestCase):
             patches.load(self.dir)
 
     def test_needed_files_skip_created_ones(self):
-        (self.dir / "0001-a.patch").write_text(HEAD.format(files="new.txt") + NEW, "utf-8")
+        (self.dir / "0001-a.patch").write_text(HEAD.format(files="new.txt") + NEW, "utf-8", newline="\n")
         self.write("0002-b.patch", file="new.txt")
         self.write("0003-c.patch")
         self.assertEqual(patches.needed_files(patches.load(self.dir)), ["a.txt"])

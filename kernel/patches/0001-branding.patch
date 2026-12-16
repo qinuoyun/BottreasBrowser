@@ -11,7 +11,7 @@
   chrome/common/chrome_paths_linux.cc
   chrome/common/chrome_paths_mac.mm
   chrome/install_static/chromium_install_modes.h
-验证: 能应用到 160.0.8195.20 的源码。未编译。
+验证: 能应用到 160.0.8195.20 的源码。已在 macOS arm64 和 Linux x64 上编译。
 
 diff --git a/base/version_info/nix/version_extra_utils.cc b/base/version_info/nix/version_extra_utils.cc
 index bbdbe3a74ca6..355666c01e5e 100644

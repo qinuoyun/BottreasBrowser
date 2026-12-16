@@ -3,7 +3,7 @@
   kOptimizationTargetPrediction 必须保留：安全浏览的客户端钓鱼检测模型由它下发。
 影响文件:
   components/optimization_guide/core/optimization_guide_features.cc
-验证: 能应用到 160.0.8195.20 的源码；上游有关闭该特性的测试路径。未编译。
+验证: 能应用到 160.0.8195.20 的源码；上游有关闭该特性的测试路径。已在 macOS arm64 和 Linux x64 上编译。
 
 diff --git a/components/optimization_guide/core/optimization_guide_features.cc b/components/optimization_guide/core/optimization_guide_features.cc
 index cffb99d3e6a8..62f83884273b 100644

@@ -39,8 +39,9 @@ env:
   PLATFORM: ${{ inputs.platform }}
   # 镜像里没有这个版本时，用镜像默认的 Xcode。
   XCODE_VERSION: "26.5"
-  # 任务最多 360 分钟。300 分钟时停止编译，留出打包和上传的时间。
-  BUILD_UNTIL_MINUTE: "300"
+  # 任务最多 360 分钟。到这个时间停止编译，留出打包和上传的时间。
+  # Windows 打包一棵编译树要 55 分钟左右，其他平台约 15 分钟。
+  BUILD_UNTIL_MINUTE: ${{ inputs.platform == 'windows-x64' && '270' || '300' }}
   # 下面最后一段的编号。到这一段还没编译完就报错，需要再加任务。
   LAST_PART: "16"
 
@@ -89,6 +90,21 @@ jobs:
 
       - name: 下载要接着编译的编译树
         if: inputs.resume_run != ''
+        continue-on-error: true # 由下一步核对
+        uses: actions/download-artifact@v4
+        with:
+          name: kernel-state-${{ inputs.platform }}-${{ inputs.resume_part }}
+          path: ${{ runner.temp }}/kernel-state
+          run-id: ${{ inputs.resume_run }}
+          github-token: ${{ github.token }}
+
+      - name: 核对编译树
+        if: inputs.resume_run != ''
+        id: download
+        run: kernel/scripts/build.sh check-state
+
+      - name: 重新下载编译树
+        if: inputs.resume_run != '' && steps.download.outputs.state == 'incomplete'
         uses: actions/download-artifact@v4
         with:
           name: kernel-state-${{ inputs.platform }}-${{ inputs.resume_part }}
@@ -168,6 +184,18 @@ jobs:
       - *python
       - *prepare
       - name: 下载上一段的编译树
+        continue-on-error: true # 由下一步核对
+        uses: actions/download-artifact@v4
+        with:
+          name: kernel-state-${{ inputs.platform }}-${{ env.PREVIOUS }}
+          path: ${{ runner.temp }}/kernel-state
+
+      - name: 核对编译树
+        id: download
+        run: kernel/scripts/build.sh check-state
+
+      - name: 重新下载编译树
+        if: steps.download.outputs.state == 'incomplete'
         uses: actions/download-artifact@v4
         with:
           name: kernel-state-${{ inputs.platform }}-${{ env.PREVIOUS }}
