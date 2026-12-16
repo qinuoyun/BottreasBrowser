@@ -339,7 +339,8 @@ package() {
     ditto "$SRC/$OUT/Bottreas Packaging" "$stage/Bottreas Packaging"
   fi
   # artifact 不保留软链接和可执行权限，所以先打成 tar。
-  tar -C "$stage" -czf "$UNSIGNED_DIR/unsigned.tar.gz" .
+  # 用重定向而不是 -f：GNU tar 会把 D:\a\_temp 里冒号前的 D 当成远程主机。
+  tar -C "$stage" -czf - . > "$UNSIGNED_DIR/unsigned.tar.gz"
   ls -lh "$UNSIGNED_DIR"
 }
 

@@ -30,12 +30,12 @@ class ShellTest(unittest.TestCase):
         (self.dir / "temp").mkdir()
         self.output = self.dir / "output"
 
-    def run_script(self, script, *args, **env):
+    def run_script(self, script, *args, cwd=None, **env):
         self.output.write_text("")
         # macOS 上用系统自带的 bash 3.2，与托管机一致。
         return subprocess.run(
             ["/bin/bash", SCRIPTS / script, *map(str, args)], capture_output=True, text=True,
-            timeout=60, env=os.environ | {
+            timeout=60, cwd=cwd, env=os.environ | {
                 "PLATFORM": "macos-arm64", "BOTTREAS_WORK": str(self.work),
                 "RUNNER_TEMP": str(self.dir / "temp"), "GITHUB_OUTPUT": str(self.output),
                 "GITHUB_STEP_SUMMARY": str(self.dir / "summary"),
@@ -248,6 +248,25 @@ class SignTest(ShellTest):
 
         (self.out / "icudtl.dat").unlink()
         self.assertNotEqual(self.run_script("build.sh", "package", PLATFORM="linux-x64").returncode, 0)
+
+    def test_package_with_a_drive_letter_in_the_path(self):
+        # Windows 上的 RUNNER_TEMP 是 D:\\a\\_temp，GNU tar 会把 D 当成远程主机。
+        (self.dir / "bin").mkdir()
+        # macOS 的 tar 没有这条规则，用假的 tar 照着 GNU tar 拒绝。
+        (self.dir / "bin/tar").write_text(
+            '#!/bin/bash\nfor a in "$@"; do if [[ ${a%%/*} == *:* ]]; then echo "Cannot connect to ${a%%:*}" >&2; exit 2; fi; done\n'
+            f'exec "{shutil.which("tar")}" "$@"\n')
+        for name in ("Bottreas.app", "Bottreas Packaging"):
+            (self.out / name).mkdir()
+            (self.out / name / "x").write_text("x")
+        (self.dir / "bin/ditto").write_text('#!/bin/bash\ncp -R "$1" "$2"\n')
+        for tool in ("tar", "ditto"):
+            (self.dir / "bin" / tool).chmod(0o755)
+        result = self.run_script("build.sh", "package", cwd=self.dir, RUNNER_TEMP="D:temp",
+                                 PATH=f"{self.dir}/bin:{os.environ['PATH']}")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with tarfile.open(self.dir / "D:temp/kernel-unsigned/unsigned.tar.gz") as archive:
+            self.assertIn("./Bottreas.app/x", archive.getnames())
 
     def test_linux_rejects_wrong_version(self):
         root = self.dir / "in/bottreas-kernel"
