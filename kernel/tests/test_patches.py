@@ -1,4 +1,7 @@
 import base64
+import json
+import os
+import subprocess
 import tempfile
 import unittest
 import urllib.error
@@ -63,6 +66,53 @@ class PatchesTest(unittest.TestCase):
         self.write("0001-a.patch", new="other")
         with self.assertRaisesRegex(ValueError, "改过"):
             patches.apply(self.src, patches.load(self.dir))
+
+    def resumable(self):
+        """一棵打过旧补丁的源码，a.txt 和 b.txt 各由一个补丁修改。"""
+        def git(*args):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com",
+                            "-c", "core.autocrlf=false", *args], cwd=self.src, check=True, capture_output=True)
+        (self.src / "b.txt").write_text("one\n", newline="\n")
+        (self.src / "c.txt").write_text("one\n", newline="\n")
+        git("init", "--quiet")
+        git("add", ".")
+        git("commit", "--quiet", "-m", "x")
+        git("tag", "v1")
+        self.write("0001-a.patch")
+        self.write("0002-b.patch", file="b.txt")
+        patches.apply(self.src, patches.load(self.dir))
+        for name in "abc":
+            os.utime(self.src / f"{name}.txt", (1_700_000_000, 1_700_000_000))
+
+    def test_update_rewrites_only_changed_files(self):
+        self.resumable()
+        # 早期的编译树没有记录文件名。
+        state = self.src / patches.STATE
+        state.write_text(json.dumps([record[:2] for record in json.loads(state.read_text())]))
+        self.write("0001-a.patch", head=HEAD.format(files="a.txt").replace("目的: ", "目的: 改了说明 "))
+        self.write("0002-b.patch", new="other", file="b.txt")
+        self.write("0003-c.patch", file="c.txt")
+        (self.dir / "0004-d.patch").write_text(HEAD.format(files="new.txt") + NEW, "utf-8", newline="\n")
+        loaded = patches.load(self.dir)
+        self.assertEqual(patches.update(self.src, loaded, "v1"), ["b.txt", "c.txt", "new.txt"])
+        self.assertEqual((self.src / "a.txt").stat().st_mtime, 1_700_000_000)
+        self.assertEqual((self.src / "b.txt").read_text(), "other\n")
+        self.assertEqual((self.src / "c.txt").read_text(), "two\n")
+        self.assertGreater((self.src / "c.txt").stat().st_mtime, 1_700_000_000)
+        self.assertEqual(patches.update(self.src, loaded, "v1"), [])
+        self.assertEqual(patches.apply(self.src, loaded), [])
+
+    def test_update_refuses_what_it_cannot_do(self):
+        self.resumable()
+        with self.assertRaisesRegex(ValueError, "取不到 v2"):
+            patches.update(self.src, patches.load(self.dir), "v2")
+        (self.dir / "0002-b.patch").unlink()
+        with self.assertRaisesRegex(ValueError, "b.txt"):
+            patches.update(self.src, patches.load(self.dir), "v1")
+        self.assertEqual((self.src / "b.txt").read_text(), "two\n")
+        (self.src / patches.STATE).unlink()
+        with self.assertRaisesRegex(ValueError, "没有打过补丁"):
+            patches.update(self.src, patches.load(self.dir), "v1")
 
     def test_applies_inside_another_repository(self):
         # git apply 在外层仓库里会跳过补丁却返回成功。

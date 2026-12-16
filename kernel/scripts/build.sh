@@ -6,6 +6,7 @@
 #   fetch                   取源码、打补丁、生成构建文件（第一段）
 #   check-state             核对下载的编译树，不完整就删掉，供工作流重新下载
 #   restore                 还原上一段打包的编译树（后续各段）
+#   update-patches          把还原的编译树更新到现在的补丁，只改写有变化的文件
 #   build                   运行 ninja，到时间就停
 #   package                 取出未签名的产物，交给 sign-macos.sh、
 #                           sign-windows.sh 或 package-linux.sh
@@ -476,9 +477,10 @@ run_stage() {
 case "${1:-}" in
   prepare | fetch | restore | build | package | save) run_stage "$1" ;;
   check-state) check_state ;;
+  update-patches) kernel update-patches "$SRC" ;;
   drop-artifacts) drop_artifacts "${2:-}" ;;
   *)
-    echo "用法：$0 prepare|fetch|check-state|restore|build|package|save|drop-artifacts <名称>" >&2
+    echo "用法：$0 prepare|fetch|check-state|restore|update-patches|build|package|save|drop-artifacts <名称>" >&2
     exit 2
     ;;
 esac

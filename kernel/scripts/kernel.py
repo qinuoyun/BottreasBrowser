@@ -43,6 +43,14 @@ def apply_patches(args: argparse.Namespace) -> None:
         print(f"已应用 {patch.path.name}：{patch.title}")
 
 
+def update_patches(args: argparse.Namespace) -> None:
+    changed = patches.update(args.src, patches.load(KERNEL_DIR / "patches"), f"refs/tags/{current()}")
+    for name in changed:
+        print(f"更新 {name}")
+    if not changed:
+        print("补丁没有变化")
+
+
 def verify_patches(args: argparse.Namespace) -> None:
     version = args.version or current()
     loaded = patches.load(KERNEL_DIR / "patches")
@@ -153,6 +161,8 @@ def parser() -> argparse.ArgumentParser:
     command.add_argument("--platform", choices=PLATFORMS, required=True)
     command.add_argument("--output", type=Path, required=True)
     command = add("apply-patches", apply_patches, "对源码应用全部补丁")
+    command.add_argument("src", type=Path)
+    command = add("update-patches", update_patches, "把打过旧补丁的编译树更新到现在的补丁")
     command.add_argument("src", type=Path)
     command = add("verify-patches", verify_patches, "下载涉及的源文件，检查补丁能否应用")
     command.add_argument("--version", type=Version.parse)
