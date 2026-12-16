@@ -66,6 +66,49 @@ test("绑定代理的环境不会通过 WebRTC 暴露本机地址", async () => 
   assert.deepEqual(await udpCandidates(proxied), [])
 })
 
+test("只在脚本连接期间标明受自动化控制", async () => {
+  const env = await createEnvironment("标记")
+  const patched = await api.call("PATCH", env, { start_url: "http://manual.test/webdriver" })
+  assert.equal(patched.status, 200, JSON.stringify(patched.body))
+  const started = await api.call("POST", `${env}/start`)
+  assert.equal(started.status, 200, JSON.stringify(started.body))
+
+  // 没有脚本连接时，是人在使用。
+  assert.equal(await reported("manual.test"), "false")
+
+  const { browser, context } = await open(started.body.cdp_url)
+  assert.equal(await reported("manual.test"), "true")
+  // 新开的页面和其中其他网站的 iframe，从第一行脚本起就是 true。
+  const page = await context.newPage()
+  await page.goto("http://first.test/webdriver")
+  await page.goto("http://second.test/webdriver")
+  await page.evaluate(() => {
+    const frame = document.createElement("iframe")
+    frame.src = "http://frame.test/webdriver"
+    document.body.append(frame)
+  })
+  assert.equal(await reported("frame.test"), "true")
+  for (const host of ["first.test", "second.test", "frame.test"]) {
+    const values = web.reports.filter((report) => report.host === host).map(({ value }) => value)
+    assert.deepEqual([...new Set(values)], ["true"], host)
+  }
+
+  await browser.close()
+  await retry(async () => assert.equal(await reported("manual.test"), "false"))
+  await api.call("POST", `${env}/stop`)
+})
+
+/** 下一次报告的值。 */
+async function reported(host) {
+  const start = web.reports.length
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const report = web.reports.slice(start).find((report) => report.host === host)
+    if (report) return report.value
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  throw new Error(`${host} 没有报告`)
+}
+
 async function udpCandidates(env) {
   const { body } = await api.call("POST", `${env}/start`)
   const { browser, page } = await open(body.cdp_url)

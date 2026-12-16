@@ -15,7 +15,12 @@ use bottreas_core::secrets::MemoryStore;
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let data_dir = std::env::args().nth(1).ok_or("缺少数据目录")?;
     let path = std::env::var("BOTTREAS_KERNEL").map_err(|_| "请设置 BOTTREAS_KERNEL")?;
-    let extra = vec!["--headless=new".into(), "--use-mock-keychain".into()];
+    let extra = vec![
+        "--headless=new".into(),
+        "--use-mock-keychain".into(),
+        // 无界面模式和未打补丁的内核总让 navigator.webdriver 为 true，测不出主控设置的值。
+        "--disable-blink-features=AutomationControlled".into(),
+    ];
     let kernel = Kernel::detect(Path::new(&path), extra)?;
     let secrets = Arc::new(MemoryStore::default());
     let config =

@@ -38,18 +38,35 @@ export async function startApi(checkUrl) {
   return { call, stop, child }
 }
 
-/** 网页服务：标题是访问时用的域名；也回答出口检测。 */
+/**
+ * 网页服务：标题是访问时用的域名；也回答出口检测。
+ * `/webdriver` 的页面一打开就报告 navigator.webdriver，之后不断重报，记在 `server.reports`。
+ */
 export async function startWeb() {
+  const reports = []
   const server = http.createServer((request, response) => {
     if (request.headers.host === "exit-check.invalid") {
       response.setHeader("content-type", "application/json")
       return response.end(JSON.stringify({ ip: "203.0.113.9", country: "HK" }))
     }
+    const url = new URL(request.url, "http://web")
+    if (url.pathname === "/report") {
+      reports.push({ host: request.headers.host, value: url.searchParams.get("value") })
+      return response.end()
+    }
     response.setHeader("content-type", "text/html")
+    if (url.pathname === "/webdriver") {
+      return response.end(`<script>
+        const report = () => fetch("/report?value=" + navigator.webdriver)
+        report()
+        setInterval(report, 100)
+      </script>`)
+    }
     response.end(`<title>${request.headers.host}</title>`)
   })
   server.listen(0, "127.0.0.1")
   await once(server, "listening")
+  server.reports = reports
   return server
 }
 

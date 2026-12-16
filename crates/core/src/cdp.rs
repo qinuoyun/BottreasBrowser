@@ -69,13 +69,21 @@ impl Cdp {
             }
         });
         let shared = state.clone();
+        // 只留弱引用：丢弃 `Cdp` 时发送端要全部消失，管道才会关闭。
+        let weak = out.downgrade();
         tokio::spawn(async move {
             let mut reader = BufReader::new(reader);
             let mut buffer = vec![];
             while let Ok(1..) = reader.read_until(0, &mut buffer).await {
                 buffer.pop_if(|b| *b == 0);
                 if let Ok(message) = serde_json::from_slice(&buffer) {
-                    lock(&shared).receive(message);
+                    // 在锁内发送，客户端随后的请求才会排在后面。
+                    let mut state = lock(&shared);
+                    if let Some(command) = state.receive(message)
+                        && let Some(out) = weak.upgrade()
+                    {
+                        let _ = out.send(command.to_string());
+                    }
                 }
                 buffer.clear();
             }
@@ -183,31 +191,45 @@ impl State {
         Ok(self.next_id)
     }
 
-    fn receive(&mut self, mut message: Value) {
+    /// 处理浏览器发来的一条消息。有返回值时要发给浏览器。
+    fn receive(&mut self, mut message: Value) -> Option<Value> {
         if let Some(id) = message["id"].as_u64() {
             match self.pending.remove(&id) {
                 Some(Pending::Call(sender)) => {
                     let _ = sender.send(message);
                 }
                 Some(Pending::Relay { id, session }) => {
-                    let RelaySlot::Active(client) = &self.relay else { return };
+                    let RelaySlot::Active(client) = &self.relay else { return None };
                     message["id"] = id;
                     client.deliver(message, session);
                 }
                 None => {}
             }
-            return;
+            return None;
         }
-        let RelaySlot::Active(client) = &mut self.relay else { return };
-        let Some(session) = message["sessionId"].as_str().map(String::from) else { return };
+        let RelaySlot::Active(client) = &mut self.relay else { return None };
+        let session = message["sessionId"].as_str()?.to_string();
         let is_root = session == client.root;
         if !is_root && !client.sessions.contains(&session) {
-            return;
+            return None;
         }
+        let mut command = None;
         if let Some(child) = message["params"]["sessionId"].as_str() {
             match message["method"].as_str() {
                 Some("Target.attachedToTarget") => {
                     client.sessions.insert(child.to_string());
+                    // 脚本从这时起能操作这个页面，让 navigator.webdriver 如实为 true。
+                    // 会话结束后自动失效。编号没有登记，回复会被忽略。
+                    let kind = message["params"]["targetInfo"]["type"].as_str();
+                    if matches!(kind, Some("page" | "iframe")) {
+                        self.next_id += 1;
+                        command = Some(json!({
+                            "id": self.next_id,
+                            "method": "Emulation.setAutomationOverride",
+                            "params": {"enabled": true},
+                            "sessionId": child,
+                        }));
+                    }
                 }
                 Some("Target.detachedFromTarget") => {
                     client.sessions.remove(child);
@@ -216,6 +238,7 @@ impl State {
             }
         }
         client.deliver(message, (!is_root).then_some(session));
+        command
     }
 }
 
@@ -308,6 +331,47 @@ mod tests {
         assert_eq!(recv(&mut client).await["method"], "Target.attachedToTarget");
         let event = json!({"method": "Page.loaded", "sessionId": "PAGE"});
         assert_eq!(recv(&mut client).await, event);
+    }
+
+    #[tokio::test]
+    async fn pages_a_client_attaches_to_are_marked_as_automated() {
+        let (cdp, mut browser, mut client) = attached().await;
+        let attach = |session: &str, kind: &str| {
+            json!({"method": "Target.attachedToTarget", "sessionId": "ROOT",
+                   "params": {"sessionId": session, "targetInfo": {"type": kind}}})
+        };
+        browser.send(attach("WORKER", "worker")).await;
+        browser.send(attach("PAGE", "page")).await;
+        browser.send(attach("FRAME", "iframe")).await;
+        for kind in ["worker", "page", "iframe"] {
+            let event = recv(&mut client).await;
+            assert_eq!(event["params"]["targetInfo"]["type"], kind);
+        }
+        // 客户端收到通知后才可能让页面继续运行，它的请求必须排在标记后面。
+        cdp.forward(r#"{"id":1,"method":"Runtime.runIfWaitingForDebugger","sessionId":"PAGE"}"#);
+        for session in ["PAGE", "FRAME"] {
+            let mark = browser.next().await;
+            assert_eq!(mark["method"], "Emulation.setAutomationOverride");
+            assert_eq!(mark["params"], json!({"enabled": true}));
+            assert_eq!(mark["sessionId"], session);
+            browser.send(json!({"id": mark["id"], "result": {}, "sessionId": session})).await;
+        }
+        // 标记的回复不会发给客户端。
+        let request = browser.next().await;
+        assert_eq!(request["method"], "Runtime.runIfWaitingForDebugger");
+        browser.send(json!({"id": request["id"], "result": {}, "sessionId": "PAGE"})).await;
+        assert_eq!(recv(&mut client).await["id"], 1);
+    }
+
+    #[tokio::test]
+    async fn dropping_the_connection_closes_the_pipe() {
+        // 和真实情况一样，收发是两条管道。
+        let (reader, _their_writer) = tokio::io::duplex(1024);
+        let (writer, mut their_reader) = tokio::io::duplex(1024);
+        drop(Cdp::new(reader, writer));
+        let read = tokio::io::AsyncReadExt::read_u8(&mut their_reader);
+        let error = timeout(Duration::from_secs(1), read).await.unwrap().unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
     }
 
     #[tokio::test]
