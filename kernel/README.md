@@ -3,8 +3,8 @@
 以 Extended Stable 为基线、带少量补丁的完整 Chromium。设计见
 [多账号环境设计](../docs/superpowers/specs/2026-12-14-multi-env-browser-design.md) 第 8 节。
 
-> **状态（2026-12-15）**：macOS 测试包已在 Apple 芯片的 Mac 上启动过，网页、沙箱、Cookie 保留、中文界面和环境标识都正常。
-> Linux 测试包只运行过 `--version`，没有打开过界面。Windows 还在编译。正式签名、公证和真实钥匙串都没有验证过。
+> **状态（2026-12-16）**：三个平台都能编译并打成测试包。macOS 测试包已在 Apple 芯片的 Mac 上启动过，网页、沙箱、Cookie 保留、中文界面和环境标识都正常。
+> Linux 测试包只运行过 `--version`，没有打开过界面。Windows 测试包还没有运行过。正式签名、公证和真实钥匙串都没有验证过。
 
 支持 `macos-arm64`、`windows-x64` 和 `linux-x64`，三者用同一个源码标签和同一组补丁。Mac Intel 和 Linux arm64 还没有支持。
 
@@ -25,7 +25,7 @@
 
 ## 补丁的验证情况
 
-0001–0006 已在 macOS arm64 和 Linux x64 上编译，“实测”一列是在 macOS 测试包上看到的。
+0001–0006 已在三个平台上编译，0007 已在 macOS arm64 和 Windows x64 上编译，“实测”一列是在 macOS 测试包上看到的。
 
 | 补丁 | 编译 | 实测 |
 |---|---|---|
@@ -35,9 +35,9 @@
 | 0004 关闭大模型执行、质量日志等 | 是 | 未实测 |
 | 0005 关闭自动填充服务器 | 是 | 未实测 |
 | 0006 关闭定时查询时间 | 是 | 未实测 |
-| 0007 管道调试不标记为自动化 | 否 | 未实测，只确认能应用到基线源码 |
+| 0007 管道调试不标记为自动化 | 是 | 未实测 |
 
-0007 编译后要在有界面模式下检查 `navigator.webdriver`（`--headless` 本身会设为 `true`）：只带 `--remote-debugging-pipe` 时为 `false`；
+0007 要在有界面模式下检查 `navigator.webdriver`（`--headless` 本身会设为 `true`）：只带 `--remote-debugging-pipe` 时为 `false`；
 加上 `--enable-automation` 时为 `true`；对页面会话调用 `Emulation.setAutomationOverride` 后为 `true`，断开会话后恢复 `false`。
 
 UMA 统计上报、崩溃上传和实验配置拉取，在非谷歌品牌的构建里本来就是关闭的，不需要补丁。安全浏览和扩展商店没有改动。
