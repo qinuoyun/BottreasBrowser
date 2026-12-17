@@ -14,7 +14,7 @@ import {
   type ProxyInput,
   type RunState,
 } from "./types";
-import { sampleOverview } from "./sample";
+import { sampleOverview, withoutSlowRows } from "./sample";
 import { checkEnvInput, checkProxyInput, isHttpUrl } from "./validate";
 
 /**
@@ -43,6 +43,8 @@ export interface Simulator {
   proxyFaultOf: (id: string) => ProxyError | null;
   /** 让下一次启动失败。 */
   environmentFault: (id: string, fault: EnvFault) => void;
+  /** 让下一次启动时概述先缺几项，环境运行后才读全。 */
+  slowOverview: (id: string) => void;
   kernel: (state: "ready" | "missing" | "corrupt") => void;
   keychainDenied: (denied: boolean) => void;
   portBusy: (busy: boolean) => void;
@@ -70,6 +72,7 @@ const VERSION = "160.0.8195.20";
 const NEXT_VERSION = "160.0.8195.34";
 const DEFAULT_CHECK_URL = "https://ipinfo.io/json";
 const KERNEL_SIZE = 186 * 1024 * 1024;
+const SLOW_OVERVIEW_MS = 4000;
 
 const conflict = (message: string) => new BackendError("conflict", message);
 const notFound = (what: string) => new BackendError("not_found", `找不到${what}`);
@@ -117,6 +120,7 @@ export function createMemoryBackend({
   const slots = new Map<string, Slot>();
   const proxyFaults = new Map<string, ProxyError>();
   const envFaults = new Map<string, EnvFault>();
+  const slowOverviews = new Set<string>();
   /** 演示数据里写好的出口。代理地址改了之后不再适用。 */
   const exits = new Map(
     initial.proxies.flatMap((proxy) =>
@@ -260,7 +264,17 @@ export function createMemoryBackend({
 
     const major = Number.parseInt(kernel.version ?? VERSION, 10);
     envs.set(id, { ...envOf(id), last_started_at: Date.now(), kernel_major: major });
-    overviews.set(id, sampleOverview(env.proxy_id !== null, Date.now()));
+    const overview = sampleOverview(env.proxy_id !== null, Date.now());
+    if (slowOverviews.delete(id)) {
+      overviews.set(id, withoutSlowRows(overview));
+      void sleep(SLOW_OVERVIEW_MS).then(() => {
+        if (slots.get(id)?.live !== live) return;
+        overviews.set(id, overview);
+        emit({ type: "environment", id });
+      });
+    } else {
+      overviews.set(id, overview);
+    }
     return live;
   }
 
@@ -490,6 +504,7 @@ export function createMemoryBackend({
       },
       proxyFaultOf: (id) => proxyFaults.get(id) ?? null,
       environmentFault: (id, fault) => envFaults.set(id, fault),
+      slowOverview: (id) => slowOverviews.add(id),
       kernel: (state) => {
         const version = state === "missing" ? null : VERSION;
         setKernel({ state, version, latest: null, progress: null });

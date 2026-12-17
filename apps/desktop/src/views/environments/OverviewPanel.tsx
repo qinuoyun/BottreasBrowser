@@ -5,7 +5,7 @@ import { Notice } from "../../ui/components";
 
 type Loaded = { overview: Overview | null } | { error: string };
 
-/** 网站在这个环境里读到的值，只读。每次启动时更新。 */
+/** 网站在这个环境里读到的值，只读。启动时更新，机器忙时会在运行后再补全。 */
 export function OverviewPanel({ env }: { env: EnvView }) {
   const backend = useBackend();
   const titleId = useId();
@@ -22,7 +22,9 @@ export function OverviewPanel({ env }: { env: EnvView }) {
     return () => {
       cancelled = true;
     };
-  }, [backend, env.id, current.state, current.last_started_at]);
+    // 每次收到事件都会重读列表，current 随之换成新对象。后台读全概述时
+    // 环境的字段都不变，所以依赖整个对象，不挑字段。读回来之前保留旧内容。
+  }, [backend, env.id, current]);
 
   return (
     // 内容比弹窗长，要能用键盘滚动。

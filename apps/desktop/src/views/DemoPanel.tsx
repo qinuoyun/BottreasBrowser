@@ -73,6 +73,15 @@ export function DemoPanel({ backend, onClose }: { backend: MemoryBackend; onClos
           <Button size="sm" onClick={() => failNext("timeout", "浏览器没有就绪")}>
             下次启动：超时
           </Button>
+          <Button
+            size="sm"
+            onClick={() => {
+              simulate.slowOverview(envId);
+              toast("下次启动后，概述会晚几秒读全");
+            }}
+          >
+            下次启动：概述读得慢
+          </Button>
         </div>
         <div className="demo-grid">
           {proxies.map((proxy) => (

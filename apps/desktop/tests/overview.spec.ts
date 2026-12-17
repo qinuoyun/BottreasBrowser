@@ -1,6 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
-import { envRow, open } from "./helpers";
+import { envRow, open, simulate } from "./helpers";
 
 test.beforeEach(({ page }) => open(page));
 
@@ -43,6 +43,32 @@ test("最近一次没有读到时，说明显示的是之前的值", async ({ pa
   const panel = await edit(page, "木里家居 德国站");
   await expect(panel).toContainText("最近一次启动没有读到，这里是之前的值");
   await expect(panel).toContainText("Canvas");
+});
+
+test("编辑窗口开着时，后台读全后自动更新，中途不闪空", async ({ page }) => {
+  const name = "团团宠物 图文";
+  await simulate(page, async (panel) => {
+    await panel.getByLabel("环境", { exact: true }).selectOption({ label: name });
+    await panel.getByRole("button", { name: "下次启动：概述读得慢" }).click();
+  });
+  // 页面隐藏时不定时重读，下面的更新只能来自事件。
+  await page.evaluate(() => Object.defineProperty(document, "hidden", { get: () => true }));
+  const row = envRow(page, name);
+  await row.getByRole("button", { name: `启动 ${name}` }).click();
+  await expect(row).toContainText("运行中");
+
+  const panel = await edit(page, name);
+  await expect(panel.getByText("读不到", { exact: true })).toHaveCount(2);
+  await panel.evaluate((section) => {
+    const counts: number[] = [];
+    Object.assign(window, { counts });
+    const record = () => counts.push(section.querySelectorAll("dt").length);
+    new MutationObserver(record).observe(section, { childList: true, characterData: true, subtree: true });
+  });
+  await expect(panel).toContainText("180 种", { timeout: 10_000 });
+  await expect(panel.getByText("读不到", { exact: true })).toHaveCount(0);
+  const counts = await page.evaluate(() => (window as unknown as { counts: number[] }).counts);
+  expect(new Set(counts)).toEqual(new Set([26]));
 });
 
 for (const colorScheme of ["light", "dark"] as const) {
