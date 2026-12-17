@@ -78,7 +78,7 @@ test("只在脚本连接期间标明受自动化控制", async () => {
 
   const { browser, context } = await open(started.body.cdp_url)
   assert.equal(await reported("manual.test"), "true")
-  // 新开的页面和其中其他网站的 iframe，从第一行脚本起就是 true。
+  // 新开的页面、其中其他网站的 iframe，以及弹出的窗口，从第一行脚本起就是 true。
   const page = await context.newPage()
   await page.goto("http://first.test/webdriver")
   await page.goto("http://second.test/webdriver")
@@ -88,13 +88,26 @@ test("只在脚本连接期间标明受自动化控制", async () => {
     document.body.append(frame)
   })
   assert.equal(await reported("frame.test"), "true")
-  for (const host of ["first.test", "second.test", "frame.test"]) {
+  // 分两次打开：一次操作只能弹出一个窗口，多的会被浏览器拦下。
+  await page.evaluate(() => {
+    window.open("http://popup.test/webdriver", "_blank", "popup,width=400,height=300")
+  })
+  assert.equal(await reported("popup.test"), "true")
+  await page.evaluate(() => {
+    window.open("http://noopener.test/webdriver", "_blank", "noopener")
+  })
+  assert.equal(await reported("noopener.test"), "true")
+  const opened = ["first.test", "second.test", "frame.test", "popup.test", "noopener.test"]
+  for (const host of opened) {
     const values = web.reports.filter((report) => report.host === host).map(({ value }) => value)
     assert.deepEqual([...new Set(values)], ["true"], host)
   }
 
   await browser.close()
-  await retry(async () => assert.equal(await reported("manual.test"), "false"))
+  // 脚本开的页面留给人继续用，也恢复为 false。
+  for (const host of ["manual.test", "popup.test"]) {
+    await retry(async () => assert.equal(await reported(host), "false", host))
+  }
   await api.call("POST", `${env}/stop`)
 })
 

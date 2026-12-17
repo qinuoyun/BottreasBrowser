@@ -157,19 +157,27 @@
       },
     };
 
-    async function read(reader) {
-      try {
-        const late = new Promise((resolve) => setTimeout(resolve, 3000));
-        return (await Promise.race([reader(), late])) ?? null;
-      } catch {
-        return null;
-      }
-    }
-
+    // 电脑忙时，语音和媒体设备可能要十几秒。先交已读到的，其余读完再交一次。
     (async () => {
-      const entries = Object.entries(READERS).map(async ([name, reader]) => [name, await read(reader)]);
-      const values = Object.fromEntries(await Promise.all(entries));
-      await fetch("report", { method: "POST", body: JSON.stringify(values) });
+      const values = {};
+      const all = Promise.all(
+        Object.entries(READERS).map(async ([name, reader]) => {
+          try {
+            values[name] = await reader();
+          } catch {
+            // 这一项读不到，不影响其他项。
+          }
+        }),
+      );
+      const finished = (ms) =>
+        Promise.race([all.then(() => true), new Promise((resolve) => setTimeout(resolve, ms, false))]);
+      const report = (done) =>
+        fetch("report", { method: "POST", body: JSON.stringify({ ...values, done }) });
+      if (!(await finished(3000))) {
+        await report(false);
+        await finished(60_000);
+      }
+      await report(true);
     })();
   </script>
 </body>
