@@ -112,6 +112,9 @@ def _rewrite_messages(text: str, ids: dict[str, str], rule: Rule = CHROMIUM_RULE
 
 def _rewrite_translations(text: str, ids: dict[str, str], rule: Rule = CHROMIUM_RULE) -> tuple[str, set[str]]:
     found = set()
+    # 两条英文改名后可能变得一样，编号随之相同；grit 不接受同一编号有两条译文，只留第一条。
+    seen = {(_attr(m[1], "id"), _attr(m[1], "gender")) for m in TRANSLATION.finditer(text)
+            if _attr(m[1], "id") not in ids}
 
     def replace(match: re.Match) -> str:
         opening, body, closing = match.groups()
@@ -119,6 +122,10 @@ def _rewrite_translations(text: str, ids: dict[str, str], rule: Rule = CHROMIUM_
         if old not in ids:
             return match[0]
         found.add(old)
+        key = (ids[old], _attr(opening, "gender"))
+        if key in seen:
+            return ""
+        seen.add(key)
         return opening.replace(f'id="{old}"', f'id="{ids[old]}"') + _rename(body, rule) + closing
 
     return TRANSLATION.sub(replace, text), found

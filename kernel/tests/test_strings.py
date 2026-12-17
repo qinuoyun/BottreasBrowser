@@ -79,6 +79,16 @@ class StringsTest(unittest.TestCase):
             self.assertEqual(strings.rebrand(src).messages, 0)
             self.assertEqual(xtb.read_text("utf-8"), translated)
 
+    def test_merged_translations_kept_once(self):
+        ident = strings.message_id
+        chrome, chromium, same = ident("Open Chrome"), ident("Open Chromium"), ident("Open Bottreas")
+        xtb = (f'<translation id="{chrome}">打开 Chrome</translation>\n'
+               f'<translation id="{chromium}">打开 Chromium</translation>\n'
+               f'<translation id="{same}">打开 Bottreas</translation>\n')
+        text, found = strings._rewrite_translations(xtb, {chrome: same, chromium: same}, strings.CHROME_RULE)
+        self.assertEqual(text.count(f'id="{same}"'), 1)
+        self.assertEqual(found, {chrome, chromium})
+
     def test_shared_chrome(self):
         ident = strings.message_id
         with tempfile.TemporaryDirectory() as tmp:
