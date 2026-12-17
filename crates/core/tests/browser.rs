@@ -66,6 +66,33 @@ async fn environments_are_isolated_and_remember_logins() {
     assert_eq!(manager.environment(&b).unwrap().state, RunState::Stopped);
 }
 
+/// 崩溃记录默认写到所有环境共用的目录，要各写各的。
+#[tokio::test]
+async fn crash_reports_stay_in_each_environment() {
+    let dir = tempfile::tempdir().unwrap();
+    // macOS 的临时目录是软链接，命令行里显示的是真实路径。
+    let data_dir = dir.path().canonicalize().unwrap();
+    let manager = manager(&data_dir);
+    for name in ["a", "b"] {
+        let id = manager.create_environment(&EnvInput::named(name)).unwrap().env.id;
+        manager.start(&id).await.unwrap();
+        let env_dir = data_dir.join("envs").join(&id);
+        // 记录崩溃的是另一个进程，不在浏览器的进程组里，只能按命令行里的目录找。
+        let ps = std::process::Command::new("/bin/ps")
+            .args(["-A", "-ww", "-o", "command="])
+            .output()
+            .unwrap();
+        let ps = String::from_utf8_lossy(&ps.stdout).to_string();
+        let database = format!("--database={} ", env_dir.join("Crashpad").display());
+        assert!(
+            ps.lines().any(|line| line.contains("crashpad_handler") && line.contains(&database)),
+            "没有进程把崩溃记录写到 {database}"
+        );
+        assert!(env_dir.join("Crashpad").is_dir());
+    }
+    manager.stop_all().await;
+}
+
 #[tokio::test]
 async fn a_killed_browser_is_crashed_and_others_keep_running() {
     let dir = tempfile::tempdir().unwrap();
@@ -162,6 +189,16 @@ async fn tabs_come_back_after_a_failed_reopen() {
     manager.stop_all().await;
 }
 
+/// 标签页记录里有没有这个网址。
+fn session_mentions(dir: &Path, url: &str) -> bool {
+    let Ok(files) = std::fs::read_dir(dir) else { return false };
+    files.flatten().any(|file| {
+        file.file_name().to_string_lossy().starts_with("Session_")
+            && std::fs::read(file.path())
+                .is_ok_and(|bytes| bytes.windows(url.len()).any(|part| part == url.as_bytes()))
+    })
+}
+
 #[tokio::test]
 async fn tabs_come_back_after_a_crash_soon_after_the_first_start() {
     let dir = tempfile::tempdir().unwrap();
@@ -170,10 +207,12 @@ async fn tabs_come_back_after_a_crash_soon_after_the_first_start() {
     env.start_url = Some(format!("http://{}/", support::web().await));
     let id = manager.create_environment(&env).unwrap().env.id;
     manager.start(&id).await.unwrap();
-    // 标签页记录启动几秒后写好，这时还没有配置文件。
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    let preferences = dir.path().join("envs").join(&id).join("Default").join("Preferences");
-    assert!(!preferences.exists());
+    // 标签页记录比配置文件早几秒写好。一写好就结束浏览器，不固定等几秒：
+    // 机器忙时启动本身就慢，等完配置文件可能已经写了。
+    let profile = dir.path().join("envs").join(&id).join("Default");
+    let url = env.start_url.clone().unwrap();
+    support::wait_until(|| session_mentions(&profile.join("Sessions"), &url)).await;
+    assert!(!profile.join("Preferences").exists());
     support::kill(&manager, dir.path(), &id).await;
 
     let before = env.start_url.take().unwrap();

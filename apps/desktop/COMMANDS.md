@@ -33,7 +33,7 @@
 
 - `filter` 就是 `EnvFilter`，界面只传 `deleted`，其余筛选在本地完成。`EnvFilter` 的 `group_id`、`tag` 是 `Option`，缺省即可。
 - `env_update` 是整体替换，不是局部修改。`EnvInput` 有 `deny_unknown_fields`，界面只发送它的 7 个字段。
-- `env_overview` 是网站在环境里读到的值，只读，每次启动时更新。从未读到过时返回 `null`。名称和写法由核心生成，界面原样显示。
+- `env_overview` 是网站在环境里读到的值，只读，每次启动时更新。从未读到过时返回 `null`。名称和写法由核心生成，界面原样显示。编辑窗口开着时，界面每次收到 `environment-changed` 都会重新读取。
 - `env_start` 在环境就绪后才返回，`env_stop` 在进程退出后才返回。界面靠这一点控制并发。
 
 `EnvView` 是平铺的一层（`env` 和 `input` 都有 `serde(flatten)`）：

@@ -12,11 +12,11 @@ use axum::extract::rejection::BytesRejection;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, HeaderName, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use uuid::Uuid;
@@ -33,8 +33,9 @@ use crate::{Error, Result};
 
 const HTML: &str = include_str!("home.html");
 const PROBE: &str = include_str!("probe.html");
-/// 单独启动约需 0.7 秒，同时启动多个时实测最长 2.4 秒。
-const READ_TIMEOUT: Duration = Duration::from_secs(5);
+/// 页面自己最多等一分钟多，超过这个时间说明它没有回应。
+const READ_TIMEOUT: Duration = Duration::from_secs(90);
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_REPORT: usize = 32 * 1024;
 
 /// 丢弃它会关闭端口。
@@ -53,34 +54,58 @@ struct Page {
     checking: tokio::sync::Mutex<()>,
     /// 这次启动的环境信息还没读完。
     reading: AtomicBool,
-    /// 只在读取页打开期间有值，收到一次就取走。
-    report: Mutex<Option<oneshot::Sender<Values>>>,
+    /// 只在读取页打开期间有值，收到最后一份就取走。
+    report: Mutex<Option<UnboundedSender<Report>>>,
+}
+
+/// 读取页交回的一份结果。`done` 之前可能先交一份不全的。
+#[derive(Debug, PartialEq, Deserialize)]
+struct Report {
+    #[serde(flatten)]
+    values: Values,
+    #[serde(default)]
+    done: bool,
 }
 
 /// 让浏览器打开一个隐藏页面，读取网站能看到的值。
 pub struct Reader(Arc<Page>);
 
 impl Reader {
-    /// 最多等 5 秒，读不到返回 `None`。
+    /// 读一遍，每收到一份结果就交给 `save`，第二个参数表示是不是最后一份。
+    /// 电脑忙时可能要几十秒。外部客户端要接入时立刻关掉页面让路，返回 `false`。
     /// 隐藏页面不在标签栏里，也不进历史和会话记录。
-    pub async fn read(self, cdp: &Cdp) -> Option<Values> {
-        let page = self.0;
-        let (sender, receiver) = oneshot::channel();
+    pub async fn read(&self, cdp: &Cdp, mut save: impl FnMut(Values, bool)) -> bool {
+        let page = &self.0;
+        let quiet = cdp.quiet().await;
+        let (sender, mut receiver) = unbounded_channel();
         *page.report() = Some(sender);
-        let mut target = None;
-        let read = timeout(READ_TIMEOUT, async {
-            let params = json!({"url": format!("{}probe", page.url()), "hidden": true});
-            target = Some(cdp.call("Target.createTarget", params).await.ok()?);
-            receiver.await.ok()
-        });
-        let values = read.await.ok().flatten();
-        page.report().take();
-        if let Some(target) = target {
+        let params = json!({"url": format!("{}probe", page.url()), "hidden": true});
+        // 中途放弃就不知道该关哪个页面，所以一直等到有结果。
+        let target = cdp.call_within(READ_TIMEOUT, "Target.createTarget", params).await;
+        let mut finished = true;
+        if let Ok(target) = target {
+            let reports = timeout(READ_TIMEOUT, async {
+                while let Some(Report { values, done }) = receiver.recv().await {
+                    let proxied = page.link().is_some();
+                    let device_name = process::device_name();
+                    save(Values { proxied, device_name, ..values }, done);
+                }
+            });
+            tokio::select! {
+                biased;
+                _ = reports => {}
+                () = quiet.wanted() => finished = false,
+            }
             let params = json!({"targetId": target["targetId"]});
-            let _ = timeout(READ_TIMEOUT, cdp.call("Target.closeTarget", params)).await;
+            let _ = timeout(CLOSE_TIMEOUT, cdp.call("Target.closeTarget", params)).await;
         }
-        let proxied = page.link().is_some();
-        values.map(|values| Values { proxied, device_name: process::device_name(), ..values })
+        page.report().take();
+        finished
+    }
+
+    /// 不会再有新的结果，首页不用再等。
+    pub fn finish(&self) {
+        self.0.reading.store(false, Ordering::Relaxed);
     }
 }
 
@@ -148,11 +173,6 @@ impl Home {
 
     pub fn reader(&self) -> Reader {
         Reader(self.page.clone())
-    }
-
-    /// 读取结果已经存好（或确定读不到），首页不用再等。
-    pub fn finish_reading(&self) {
-        self.page.reading.store(false, Ordering::Relaxed);
     }
 
     /// 异常退出后重新启动：地址不变，换成新的转发器和检测结果。
@@ -231,7 +251,7 @@ impl Page {
         format!("http://{}/{}/", self.host, self.secret)
     }
 
-    fn report(&self) -> MutexGuard<'_, Option<oneshot::Sender<Values>>> {
+    fn report(&self) -> MutexGuard<'_, Option<UnboundedSender<Report>>> {
         self.report.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -245,13 +265,16 @@ impl Page {
             Ok(body) => body,
             Err(rejection) => return rejection.into_response(),
         };
-        let Ok(values) = serde_json::from_slice::<Values>(&body) else {
+        let Ok(Report { values, done }) = serde_json::from_slice(&body) else {
             return StatusCode::BAD_REQUEST.into_response();
         };
-        let Some(sender) = self.report().take() else {
-            return StatusCode::NOT_FOUND.into_response();
-        };
-        let _ = sender.send(Values { language: language.map(String::from), ..values });
+        let mut report = self.report();
+        let Some(sender) = &*report else { return StatusCode::NOT_FOUND.into_response() };
+        let values = Values { language: language.map(String::from), ..values };
+        let _ = sender.send(Report { values, done });
+        if done {
+            report.take();
+        }
         StatusCode::NO_CONTENT.into_response()
     }
 
@@ -505,7 +528,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_report_is_taken_once_and_only_while_reading() {
+    async fn reports_are_taken_until_the_last_one_and_only_while_reading() {
         let dir = tempfile::tempdir().unwrap();
         let manager = manager(dir.path());
         let id = manager.create_environment(&EnvInput::named("a")).unwrap().env.id;
@@ -516,39 +539,86 @@ mod tests {
             let request = http.post(format!("{url}report")).header("Accept-Language", "zh-CN,zh");
             request.header("Origin", &origin).body(body)
         };
-        let body = r#"{"timezone":"Asia/Shanghai","language":"假的","extra":"x"}"#.to_string();
+        let partial = r#"{"language":"假的","extra":"x"}"#.to_string();
+        let body = r#"{"timezone":"Asia/Shanghai","language":"假的","done":true}"#.to_string();
         assert_eq!(status(http.get(format!("{url}probe"))).await, 404);
         assert_eq!(status(report(body.clone())).await, 404);
 
-        let (sender, receiver) = oneshot::channel();
+        let (sender, mut receiver) = unbounded_channel();
         *home.page.report() = Some(sender);
         assert_eq!(status(http.get(format!("{url}probe"))).await, 200);
         assert_eq!(status(http.post(format!("{url}report")).body(body.clone())).await, 403);
         assert_eq!(status(report("x".repeat(MAX_REPORT + 1))).await, 413);
         assert_eq!(status(report("不是 JSON".into())).await, 400);
+        assert_eq!(status(report(partial)).await, 204);
         assert_eq!(status(report(body.clone())).await, 204);
         assert_eq!(status(report(body)).await, 404);
-        let expected = Values {
-            timezone: Some("Asia/Shanghai".into()),
-            language: Some("zh-CN,zh".into()),
-            ..Default::default()
-        };
-        assert_eq!(receiver.await.unwrap(), expected);
+        let language = Some("zh-CN,zh".to_string());
+        let values = Values { language: language.clone(), ..Default::default() };
+        assert_eq!(receiver.recv().await.unwrap(), Report { values, done: false });
+        let timezone = Some("Asia/Shanghai".into());
+        let values = Values { timezone, language, ..Default::default() };
+        assert_eq!(receiver.recv().await.unwrap(), Report { values, done: true });
+        assert_eq!(receiver.recv().await, None);
+    }
+
+    /// 假浏览器：按顺序回应调用，并把收到的方法名发出来。
+    fn fake_browser() -> (Cdp, tokio::sync::mpsc::UnboundedReceiver<String>) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, split};
+        let (ours, theirs) = tokio::io::duplex(64 * 1024);
+        let (methods, received) = unbounded_channel();
+        tokio::spawn(async move {
+            let (reader, mut writer) = split(theirs);
+            let (mut reader, mut buffer) = (BufReader::new(reader), vec![]);
+            while let Ok(1..) = reader.read_until(0, &mut buffer).await {
+                buffer.pop();
+                let request: Value = serde_json::from_slice(&buffer).unwrap();
+                buffer.clear();
+                let _ = methods.send(request["method"].as_str().unwrap().into());
+                let result = json!({"targetId": "T", "sessionId": "ROOT"});
+                let answer = json!({"id": request["id"], "result": result});
+                writer.write_all(format!("{answer}\0").as_bytes()).await.unwrap();
+            }
+        });
+        let (reader, writer) = split(ours);
+        (Cdp::new(reader, writer), received)
     }
 
     #[tokio::test]
-    async fn a_silent_page_is_given_up() {
+    async fn slow_values_arrive_later_and_a_client_closes_the_page_first() {
         let dir = tempfile::tempdir().unwrap();
         let manager = manager(dir.path());
         let id = manager.create_environment(&EnvInput::named("a")).unwrap().env.id;
         let home = Home::start(Arc::downgrade(&manager), &id, None).await.unwrap();
-        // 没有回应的浏览器。
-        let (ours, _theirs) = tokio::io::duplex(1024);
-        let (reader, writer) = tokio::io::split(ours);
-        let cdp = Cdp::new(reader, writer);
-        let started = std::time::Instant::now();
-        assert_eq!(home.reader().read(&cdp).await, None);
-        assert!(started.elapsed() < Duration::from_secs(6));
+        let (cdp, mut methods) = fake_browser();
+        let origin = format!("http://{}", home.page.host);
+        let report = |body: &'static str| {
+            let request = Client::new().post(format!("{}report", home.url()));
+            status(request.header("Origin", &origin).body(body))
+        };
+        let reader = home.reader();
+
+        let mut saved = vec![];
+        let page = async {
+            assert_eq!(methods.recv().await.unwrap(), "Target.createTarget");
+            assert_eq!(report(r#"{"cpu":8}"#).await, 204);
+            assert_eq!(report(r#"{"cpu":8,"voices":3,"done":true}"#).await, 204);
+            assert_eq!(methods.recv().await.unwrap(), "Target.closeTarget");
+        };
+        let read = reader.read(&cdp, |values, done| saved.push((values.cpu, values.voices, done)));
+        assert!(tokio::join!(read, page).0);
+        assert_eq!(saved, [(Some(8), None, false), (Some(8), Some(3), true)]);
+
+        // 读到一半有客户端接入：先关页面，再接入。
+        let page = async {
+            assert_eq!(methods.recv().await.unwrap(), "Target.createTarget");
+            let client = cdp.attach().await;
+            assert_eq!(methods.recv().await.unwrap(), "Target.closeTarget");
+            assert_eq!(methods.recv().await.unwrap(), "Target.attachToBrowserTarget");
+            client.unwrap()
+        };
+        let read = reader.read(&cdp, |_, _| panic!("页面没有交回结果"));
+        assert!(!tokio::join!(read, page).0);
         assert!(home.page.report().is_none());
     }
 }

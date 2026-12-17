@@ -37,3 +37,12 @@ export function sampleOverview(proxied: boolean, at: number, stale = false): Ove
   ];
   return { at, stale, rows: rows.map(([label, value, hint = null]) => ({ label, value, hint })) };
 }
+
+/** 机器忙时，要等系统服务的几项会晚一些读到。 */
+export function withoutSlowRows(overview: Overview): Overview {
+  const slow = ["媒体设备", "SpeechVoices"];
+  const rows = overview.rows.map((row) =>
+    slow.includes(row.label) ? { ...row, value: "读不到", hint: null } : row,
+  );
+  return { ...overview, rows };
+}

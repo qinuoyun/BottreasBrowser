@@ -130,6 +130,8 @@ logs/
 
 保留 Chromium 沙箱，任何情况下都不加 `--no-sandbox`。
 
+崩溃记录写到 `<环境目录>/Crashpad`。macOS 和 Linux 上它不跟随 `--user-data-dir`，启动时要设置环境变量 `BREAKPAD_DUMP_LOCATION`；Windows 上本来就跟随。
+
 没有设置启动页时打开环境首页，显示环境名称和出口 IP，见[环境首页设计](2026-12-15-env-home-page-design.md)。
 
 ### 停止与异常
@@ -183,6 +185,11 @@ logs/
 ### CDP 中继
 
 Chromium 的调试管道只有主控这一个使用者。外部客户端连上中继时，主控为它建立单独的浏览器会话并转换消息编号；断开时释放该会话及其子会话，避免残留的请求拦截卡住页面。每个环境同一时间只接受一个外部客户端，第二个返回 409。
+
+`navigator.webdriver` 如实反映有没有脚本在操作：
+
+- 主控自己用调试管道只是为了启停和读取信息，不算自动化。Chromium 默认一用管道就设为 `true`，由内核补丁去掉。
+- 外部客户端附着到页面或 iframe 时，主控先对该会话调用 `Emulation.setAutomationOverride`，再通知客户端，所以新页面从第一行脚本起就是 `true`。客户端断开后恢复为 `false`。
 
 ## 8. 内核
 

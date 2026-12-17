@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, OwnedMutexGuard, mpsc, oneshot};
 use tokio::time::timeout;
 
 use crate::{Error, Result};
@@ -17,6 +17,10 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 pub struct Cdp {
     out: mpsc::UnboundedSender<String>,
     state: Arc<Mutex<State>>,
+    /// 外部客户端和主控自己打开的隐藏页面不能同时存在，谁在谁持有它。
+    quiet: Arc<tokio::sync::Mutex<()>>,
+    /// 有外部客户端要接入。
+    wanted: Notify,
 }
 
 #[derive(Default)]
@@ -51,6 +55,38 @@ struct Client {
     /// 由它派生的会话（页面、iframe、worker）。
     sessions: HashSet<String>,
     out: mpsc::UnboundedSender<String>,
+    _quiet: OwnedMutexGuard<()>,
+}
+
+/// 持有期间没有外部客户端。客户端要接入时应尽快收尾并丢弃它。
+pub struct Quiet<'a> {
+    cdp: &'a Cdp,
+    _guard: OwnedMutexGuard<()>,
+}
+
+impl Quiet<'_> {
+    /// 等到有外部客户端要接入。
+    pub async fn wanted(&self) {
+        let wanted = self.cdp.wanted.notified();
+        tokio::pin!(wanted);
+        // 先登记再看状态，不会漏掉中间的请求。
+        wanted.as_mut().enable();
+        if matches!(lock(&self.cdp.state).relay, RelaySlot::Free) {
+            wanted.await;
+        }
+    }
+}
+
+/// 接入中途被放弃时归还名额。
+struct Attaching<'a>(&'a Cdp);
+
+impl Drop for Attaching<'_> {
+    fn drop(&mut self) {
+        let mut state = lock(&self.0.state);
+        if matches!(state.relay, RelaySlot::Busy) {
+            state.relay = RelaySlot::Free;
+        }
+    }
 }
 
 impl Cdp {
@@ -69,24 +105,36 @@ impl Cdp {
             }
         });
         let shared = state.clone();
+        // 只留弱引用：丢弃 `Cdp` 时发送端要全部消失，管道才会关闭。
+        let weak = out.downgrade();
         tokio::spawn(async move {
             let mut reader = BufReader::new(reader);
             let mut buffer = vec![];
             while let Ok(1..) = reader.read_until(0, &mut buffer).await {
                 buffer.pop_if(|b| *b == 0);
                 if let Ok(message) = serde_json::from_slice(&buffer) {
-                    lock(&shared).receive(message);
+                    // 在锁内发送，客户端随后的请求才会排在后面。
+                    let mut state = lock(&shared);
+                    if let Some(command) = state.receive(message)
+                        && let Some(out) = weak.upgrade()
+                    {
+                        let _ = out.send(command.to_string());
+                    }
                 }
                 buffer.clear();
             }
             // 丢弃等待者和客户端的发送端，让它们立刻知道连接已断。
             *lock(&shared) = State { closed: true, ..Default::default() };
         });
-        Self { out, state }
+        Self { out, state, quiet: Arc::default(), wanted: Notify::new() }
     }
 
     /// 在浏览器级别调用一个方法，返回 `result`。
     pub async fn call(&self, method: &str, params: Value) -> Result<Value> {
+        self.call_within(CALL_TIMEOUT, method, params).await
+    }
+
+    pub async fn call_within(&self, limit: Duration, method: &str, params: Value) -> Result<Value> {
         let (sender, receiver) = oneshot::channel();
         let id = {
             let mut state = lock(&self.state);
@@ -95,7 +143,7 @@ impl Cdp {
                 self.out.send(json!({"id": id, "method": method, "params": params}).to_string());
             id
         };
-        let answer = match timeout(CALL_TIMEOUT, receiver).await {
+        let answer = match timeout(limit, receiver).await {
             Ok(Ok(answer)) => answer,
             Ok(Err(_)) => return Err(Error::Browser("浏览器已断开".into())),
             Err(_) => {
@@ -109,6 +157,11 @@ impl Cdp {
         }
     }
 
+    /// 等到没有外部客户端。
+    pub async fn quiet(&self) -> Quiet<'_> {
+        Quiet { cdp: self, _guard: self.quiet.clone().lock_owned().await }
+    }
+
     /// 接入一个外部客户端。发给它的消息从返回的接收端取。
     /// 同一时间只能有一个。用完必须调 `release`。
     pub async fn attach(&self) -> Result<mpsc::UnboundedReceiver<String>> {
@@ -119,22 +172,24 @@ impl Cdp {
             }
             state.relay = RelaySlot::Busy;
         }
-        let attached = self.call("Target.attachToBrowserTarget", json!({})).await;
+        let _attaching = Attaching(self);
+        // 主控的隐藏页面关掉之后再接入，客户端就看不到它。
+        self.wanted.notify_waiters();
+        let quiet = self.quiet.clone().lock_owned().await;
+        let attached = self.call("Target.attachToBrowserTarget", json!({})).await?;
         let mut state = lock(&self.state);
-        match attached.map(|r| r["sessionId"].as_str().map(String::from)) {
-            Ok(Some(root)) if !state.closed => {
+        match attached["sessionId"].as_str() {
+            Some(root) if !state.closed => {
                 let (out, receiver) = mpsc::unbounded_channel();
-                state.relay = RelaySlot::Active(Client { root, sessions: HashSet::new(), out });
+                state.relay = RelaySlot::Active(Client {
+                    root: root.into(),
+                    sessions: HashSet::new(),
+                    out,
+                    _quiet: quiet,
+                });
                 Ok(receiver)
             }
-            Err(error) => {
-                state.relay = RelaySlot::Free;
-                Err(error)
-            }
-            _ => {
-                state.relay = RelaySlot::Free;
-                Err(Error::Browser("浏览器没有建立调试会话".into()))
-            }
+            _ => Err(Error::Browser("浏览器没有建立调试会话".into())),
         }
     }
 
@@ -159,16 +214,16 @@ impl Cdp {
 
     /// 释放客户端的会话。它设置的请求拦截、断点等随之失效。
     pub async fn release(&self) {
-        let root = {
+        let client = {
             let mut state = lock(&self.state);
             let RelaySlot::Active(client) = std::mem::replace(&mut state.relay, RelaySlot::Busy)
             else {
                 return;
             };
             state.pending.retain(|_, p| matches!(p, Pending::Call(_)));
-            client.root
+            client
         };
-        let _ = self.call("Target.detachFromTarget", json!({"sessionId": root})).await;
+        let _ = self.call("Target.detachFromTarget", json!({"sessionId": client.root})).await;
         lock(&self.state).relay = RelaySlot::Free;
     }
 }
@@ -183,31 +238,45 @@ impl State {
         Ok(self.next_id)
     }
 
-    fn receive(&mut self, mut message: Value) {
+    /// 处理浏览器发来的一条消息。有返回值时要发给浏览器。
+    fn receive(&mut self, mut message: Value) -> Option<Value> {
         if let Some(id) = message["id"].as_u64() {
             match self.pending.remove(&id) {
                 Some(Pending::Call(sender)) => {
                     let _ = sender.send(message);
                 }
                 Some(Pending::Relay { id, session }) => {
-                    let RelaySlot::Active(client) = &self.relay else { return };
+                    let RelaySlot::Active(client) = &self.relay else { return None };
                     message["id"] = id;
                     client.deliver(message, session);
                 }
                 None => {}
             }
-            return;
+            return None;
         }
-        let RelaySlot::Active(client) = &mut self.relay else { return };
-        let Some(session) = message["sessionId"].as_str().map(String::from) else { return };
+        let RelaySlot::Active(client) = &mut self.relay else { return None };
+        let session = message["sessionId"].as_str()?.to_string();
         let is_root = session == client.root;
         if !is_root && !client.sessions.contains(&session) {
-            return;
+            return None;
         }
+        let mut command = None;
         if let Some(child) = message["params"]["sessionId"].as_str() {
             match message["method"].as_str() {
                 Some("Target.attachedToTarget") => {
                     client.sessions.insert(child.to_string());
+                    // 脚本从这时起能操作这个页面，让 navigator.webdriver 如实为 true。
+                    // 会话结束后自动失效。编号没有登记，回复会被忽略。
+                    let kind = message["params"]["targetInfo"]["type"].as_str();
+                    if matches!(kind, Some("page" | "iframe")) {
+                        self.next_id += 1;
+                        command = Some(json!({
+                            "id": self.next_id,
+                            "method": "Emulation.setAutomationOverride",
+                            "params": {"enabled": true},
+                            "sessionId": child,
+                        }));
+                    }
                 }
                 Some("Target.detachedFromTarget") => {
                     client.sessions.remove(child);
@@ -216,6 +285,7 @@ impl State {
             }
         }
         client.deliver(message, (!is_root).then_some(session));
+        command
     }
 }
 
@@ -285,6 +355,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_client_waits_for_the_hidden_page_to_close() {
+        let (cdp, mut browser) = connect();
+        let quiet = cdp.quiet().await;
+        let hidden = async {
+            quiet.wanted().await;
+            // 这时才关隐藏页面，客户端的请求应排在它后面。
+            let _ = cdp.call("Target.closeTarget", json!({})).await;
+            drop(quiet);
+        };
+        let answers = async {
+            browser.answer("Target.closeTarget", json!({})).await;
+            browser.answer("Target.attachToBrowserTarget", json!({"sessionId": "ROOT"})).await;
+        };
+        let (client, (), ()) = tokio::join!(cdp.attach(), hidden, answers);
+        let _client = client.unwrap();
+
+        // 客户端还在时不能打开隐藏页面，离开后可以。
+        let short = Duration::from_millis(50);
+        assert!(timeout(short, cdp.quiet()).await.is_err());
+        tokio::join!(cdp.release(), browser.answer("Target.detachFromTarget", json!({})));
+        let quiet = timeout(short, cdp.quiet()).await.unwrap();
+        assert!(timeout(short, quiet.wanted()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn an_abandoned_attach_gives_the_place_back() {
+        let (cdp, mut browser) = connect();
+        let quiet = cdp.quiet().await;
+        assert!(timeout(Duration::from_millis(50), cdp.attach()).await.is_err());
+        drop(quiet);
+        let (client, ()) = tokio::join!(
+            cdp.attach(),
+            browser.answer("Target.attachToBrowserTarget", json!({"sessionId": "ROOT"}))
+        );
+        client.unwrap();
+    }
+
+    #[tokio::test]
     async fn relay_rewrites_ids_and_hides_its_session() {
         let (cdp, mut browser, mut client) = attached().await;
         cdp.forward(r#"{"method":"没有编号，应忽略"}"#);
@@ -308,6 +416,47 @@ mod tests {
         assert_eq!(recv(&mut client).await["method"], "Target.attachedToTarget");
         let event = json!({"method": "Page.loaded", "sessionId": "PAGE"});
         assert_eq!(recv(&mut client).await, event);
+    }
+
+    #[tokio::test]
+    async fn pages_a_client_attaches_to_are_marked_as_automated() {
+        let (cdp, mut browser, mut client) = attached().await;
+        let attach = |session: &str, kind: &str| {
+            json!({"method": "Target.attachedToTarget", "sessionId": "ROOT",
+                   "params": {"sessionId": session, "targetInfo": {"type": kind}}})
+        };
+        browser.send(attach("WORKER", "worker")).await;
+        browser.send(attach("PAGE", "page")).await;
+        browser.send(attach("FRAME", "iframe")).await;
+        for kind in ["worker", "page", "iframe"] {
+            let event = recv(&mut client).await;
+            assert_eq!(event["params"]["targetInfo"]["type"], kind);
+        }
+        // 客户端收到通知后才可能让页面继续运行，它的请求必须排在标记后面。
+        cdp.forward(r#"{"id":1,"method":"Runtime.runIfWaitingForDebugger","sessionId":"PAGE"}"#);
+        for session in ["PAGE", "FRAME"] {
+            let mark = browser.next().await;
+            assert_eq!(mark["method"], "Emulation.setAutomationOverride");
+            assert_eq!(mark["params"], json!({"enabled": true}));
+            assert_eq!(mark["sessionId"], session);
+            browser.send(json!({"id": mark["id"], "result": {}, "sessionId": session})).await;
+        }
+        // 标记的回复不会发给客户端。
+        let request = browser.next().await;
+        assert_eq!(request["method"], "Runtime.runIfWaitingForDebugger");
+        browser.send(json!({"id": request["id"], "result": {}, "sessionId": "PAGE"})).await;
+        assert_eq!(recv(&mut client).await["id"], 1);
+    }
+
+    #[tokio::test]
+    async fn dropping_the_connection_closes_the_pipe() {
+        // 和真实情况一样，收发是两条管道。
+        let (reader, _their_writer) = tokio::io::duplex(1024);
+        let (writer, mut their_reader) = tokio::io::duplex(1024);
+        drop(Cdp::new(reader, writer));
+        let read = tokio::io::AsyncReadExt::read_u8(&mut their_reader);
+        let error = timeout(Duration::from_secs(1), read).await.unwrap().unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
     }
 
     #[tokio::test]

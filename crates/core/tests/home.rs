@@ -11,7 +11,7 @@ use std::time::Duration;
 use bottreas_core::cdp::Cdp;
 use bottreas_core::manager::{Config, Manager};
 use bottreas_core::model::{EnvInput, ProxyInput, Scheme};
-use bottreas_core::overview::{Row, Values};
+use bottreas_core::overview::{Overview, Row, Values};
 use bottreas_core::process::Kernel;
 use bottreas_core::secrets::MemoryStore;
 use serde_json::{Value, json};
@@ -237,8 +237,12 @@ async fn rows_in_a_normal_tab(cdp: &Cdp) -> Vec<Row> {
     let page = include_str!("../src/probe.html");
     let report = move |headers: HeaderMap, body: String| async move {
         let language = headers["accept-language"].to_str().unwrap().to_string();
-        let values: Values = serde_json::from_str(&body).unwrap();
-        sender.send(Values { language: Some(language), ..values }).unwrap();
+        // 忙的时候会先交一份不全的，只要最后一份。
+        let body: Value = serde_json::from_str(&body).unwrap();
+        if body["done"] == true {
+            let values: Values = serde_json::from_value(body).unwrap();
+            sender.send(Values { language: Some(language), ..values }).unwrap();
+        }
     };
     let app = axum::Router::new()
         .route("/", get(move || async move { Html(page) }))
@@ -252,6 +256,19 @@ async fn rows_in_a_normal_tab(cdp: &Cdp) -> Vec<Row> {
     values.rows()
 }
 
+/// 等环境信息全部读完。电脑忙时，有几项在启动之后才读到。
+async fn full_overview(manager: &Manager, id: &str) -> Overview {
+    for _ in 0..900 {
+        let overview = manager.overview(id).unwrap().unwrap_or_default();
+        let read = |row: &Row| row.value != "读不到";
+        if !overview.stale && !overview.rows.is_empty() && overview.rows.iter().all(read) {
+            return overview;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("没有读完：{:?}", manager.overview(id).unwrap());
+}
+
 #[tokio::test]
 async fn the_overview_matches_a_normal_tab_and_leaves_no_trace() {
     let dir = tempfile::tempdir().unwrap();
@@ -263,8 +280,7 @@ async fn the_overview_matches_a_normal_tab_and_leaves_no_trace() {
     assert_eq!(manager.overview(&id).unwrap(), None);
     manager.start(&id).await.unwrap();
 
-    let overview = manager.overview(&id).unwrap().unwrap();
-    assert!(!overview.stale);
+    let overview = full_overview(&manager, &id).await;
     let cdp = manager.cdp(&id).unwrap();
     assert_eq!(support::pages(&cdp).await.len(), 1);
     let same = |row: &Row| !matches!(row.label, "设备名称" | "电池");
@@ -272,8 +288,6 @@ async fn the_overview_matches_a_normal_tab_and_leaves_no_trace() {
     let normal = rows_in_a_normal_tab(&cdp).await;
     let normal: Vec<&Row> = normal.iter().filter(|row| same(row)).collect();
     assert_eq!(hidden, normal);
-    let unreadable: Vec<&Row> = overview.rows.iter().filter(|r| r.value == "读不到").collect();
-    assert!(unreadable.is_empty(), "{unreadable:?}");
 
     manager.stop(&id).await.unwrap();
     assert_eq!(manager.overview(&id).unwrap().unwrap(), overview);
@@ -288,6 +302,31 @@ async fn the_overview_matches_a_normal_tab_and_leaves_no_trace() {
         .unwrap();
     assert!(urls.contains(&env.start_url.unwrap()), "{urls:?}");
     assert!(!urls.iter().any(|url| url.ends_with("/probe")), "{urls:?}");
+}
+
+/// 电脑忙时，客户端接入那一刻隐藏页面可能还开着。
+#[tokio::test]
+async fn a_client_never_sees_the_hidden_page_and_reading_still_finishes() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = manager(dir.path());
+    let mut env = EnvInput::named("a");
+    env.start_url = Some(format!("http://{}/", support::open_web().await));
+    let id = manager.create_environment(&env).unwrap().env.id;
+    manager.start(&id).await.unwrap();
+    let cdp = manager.cdp(&id).unwrap();
+    let messages = cdp.attach().await.unwrap();
+    let mut client = Tab { cdp: cdp.clone(), messages, session: String::new(), last_id: 0 };
+    for _ in 0..10 {
+        let targets = client.send("Target.getTargets", json!({"filter": [{}]})).await;
+        let targets = targets["targetInfos"].as_array().unwrap().clone();
+        assert!(!targets.is_empty());
+        let hidden = |t: &Value| t["url"].as_str().unwrap().ends_with("/probe");
+        assert!(!targets.iter().any(hidden), "{targets:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    cdp.release().await;
+    full_overview(&manager, &id).await;
+    manager.stop_all().await;
 }
 
 #[tokio::test]

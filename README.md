@@ -21,3 +21,6 @@ cd ..
 cargo test --workspace
 cargo build -p bottreas-api --example serve && npm --prefix e2e test
 ```
+
+e2e 默认不显示窗口，并用启动参数模拟内核的 `webdriver` 补丁。有自编内核时，把 `BOTTREAS_KERNEL` 指向它，
+再加 `BOTTREAS_HEADED=1`，就会显示窗口并测真实的补丁。

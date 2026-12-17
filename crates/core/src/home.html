@@ -151,19 +151,26 @@
         }
       }
 
-      // 首页常常比读取先打开，所以要等它读完。
+      // 首页常常比读取先打开。先显示已经读到的，读完再更新；最多等两分钟。
       async function overview() {
-        for (let i = 0; data.reading && i < 10; i++) {
+        for (let i = 0; data.reading && i < 120; i++) {
+          showOverview(data.overview);
           await new Promise((resolve) => setTimeout(resolve, 1000));
           data = await (await fetch("data")).json();
         }
-        const found = data.overview;
+        data.reading = false;
+        showOverview(data.overview);
+      }
+
+      function showOverview(found) {
+        if (data.reading && (!found || found.stale)) return;
         if (!found) {
           $("read").textContent = "没有读到，重新启动环境后再看";
           return;
         }
         const time = new Date(found.at).toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short" });
-        $("read").textContent = `网站在这个环境里读到的值，${time} 启动时读取${found.stale ? "。最近一次启动没有读到" : ""}`;
+        const note = data.reading ? "。有几项还在读取" : found.stale ? "。最近一次启动没有读到" : "";
+        $("read").textContent = `网站在这个环境里读到的值，${time} 启动时读取${note}`;
         $("values").replaceChildren(
           ...found.rows.flatMap(({ label, value, hint }) => {
             const dt = document.createElement("dt");

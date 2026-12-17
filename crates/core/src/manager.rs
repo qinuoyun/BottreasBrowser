@@ -1,21 +1,22 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::File;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::json;
-use tokio::sync::{Notify, broadcast, watch};
+use tokio::sync::{Notify, broadcast, oneshot, watch};
 use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::cdp::Cdp;
 use crate::check::{CheckResult, DEFAULT_CHECK_URL, check};
 use crate::forwarder::Forwarder;
-use crate::home::{Checked, Home, Link};
+use crate::home::{Checked, Home, Link, Reader};
 use crate::model::{EnvFilter, EnvInput, Environment, Proxy, ProxyInput};
 use crate::overview::Overview;
 use crate::process::{self, Kernel};
@@ -26,6 +27,8 @@ use crate::{Error, ProxyError, Result};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
+/// 启动时等环境信息的时间，没读到的在后台接着读。
+const READ_WAIT: Duration = Duration::from_secs(5);
 const CHECK_URL_KEY: &str = "check_url";
 const TRASH_KEEP_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
@@ -197,10 +200,7 @@ impl Manager {
         if env.deleted_at.is_none() {
             return Err(Error::Conflict("请先把环境移入回收站".into()));
         }
-        match std::fs::remove_dir_all(self.env_dir(&env.id)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-            _ => {}
-        }
+        remove_data(&self.env_dir(&env.id))?;
         self.store.purge_environment(&env.id)
     }
 
@@ -431,7 +431,7 @@ impl Manager {
 
         let port = forwarder.as_ref().map(|f| f.port());
         let args = arguments(&env, &dir, port, first_page, &kernel.extra_args);
-        let (mut child, cdp) = process::spawn(kernel, &args)?;
+        let (mut child, cdp) = process::spawn(kernel, &dir, &args)?;
         let pid = child.id().ok_or_else(|| Error::Browser("浏览器启动后立即退出".into()))?;
         let ready = timeout(READY_TIMEOUT, async {
             loop {
@@ -455,25 +455,35 @@ impl Manager {
             return Err(error);
         }
 
-        // 在环境可用之前读完，外部调试客户端就不会看到多出来的页面。
-        let reader = self.homes().get(id).map(Home::reader);
-        let values = match reader {
-            Some(reader) => reader.read(&cdp).await,
+        let cdp = Arc::new(cdp);
+        // 先当作没读到，读到了再更新。只是供查看的信息，存不了也不影响使用。
+        let _ = self.store.save_overview(id, None);
+        let (reader, home) = {
+            let mut homes = self.homes();
+            let reader = homes.get(id).map(Home::reader);
+            // 不打开首页时，读完就关闭它的服务。
+            (reader, if keep_home { None } else { homes.remove(id) })
+        };
+        let reading = reader.map(|reader| {
+            let (first, ready) = oneshot::channel();
+            let (manager, id, cdp) = (self.clone(), id.to_string(), cdp.clone());
+            let task = tokio::spawn(async move {
+                manager.read_overview(&id, reader, &cdp, first).await;
+                drop(home);
+            });
+            (task, ready)
+        });
+        let reading = match reading {
+            Some((task, ready)) => {
+                let _ = timeout(READ_WAIT, ready).await;
+                Some(task)
+            }
             None => None,
         };
-        // 只是供查看的信息，存不了也不影响使用。
-        let _ = self.store.save_overview(id, values.as_ref());
-        if keep_home {
-            if let Some(home) = self.homes().get(id) {
-                home.finish_reading();
-            }
-        } else {
-            self.homes().remove(id);
-        }
 
         let (exit, exited) = watch::channel(false);
         let live = Live {
-            cdp: Arc::new(cdp),
+            cdp,
             ticket: Uuid::new_v4().simple().to_string(),
             pid,
             forwarder,
@@ -488,6 +498,11 @@ impl Manager {
         let (manager, id) = (self.clone(), id.to_string());
         tokio::spawn(async move {
             let clean = child.wait().await.is_ok_and(|status| status.success());
+            // 等它结束再改状态，不会影响下一次启动的读取。
+            if let Some(reading) = reading {
+                reading.abort();
+                let _ = reading.await;
+            }
             {
                 let mut slots = manager.slots();
                 let slot = slots.entry(id.clone()).or_default();
@@ -506,6 +521,31 @@ impl Manager {
             manager.changed(&id);
         });
         Ok(())
+    }
+
+    /// 读取环境信息并保存。`first` 在有了第一份结果，或确定没有结果时完成。
+    async fn read_overview(&self, id: &str, reader: Reader, cdp: &Cdp, first: oneshot::Sender<()>) {
+        let mut first = Some(first);
+        loop {
+            let finished = reader
+                .read(cdp, |values, done| {
+                    // 让路之后重读时，不用不全的结果覆盖已有的。
+                    if done || first.is_some() {
+                        let _ = self.store.save_overview(id, Some(&values));
+                        self.changed(id);
+                    }
+                    if !done && let Some(first) = first.take() {
+                        let _ = first.send(());
+                    }
+                })
+                .await;
+            reader.finish();
+            // 到这里页面已经关闭。
+            first.take();
+            if finished {
+                return;
+            }
+        }
     }
 
     /// 停止环境，等进程退出。没在运行则直接返回。
@@ -598,6 +638,21 @@ impl Manager {
     }
 }
 
+/// 删除环境目录。浏览器退出后，记录崩溃的进程还会在里面收尾片刻，
+/// 删除时可能遇到“目录非空”，稍等再删。
+fn remove_data(dir: &Path) -> std::io::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match std::fs::remove_dir_all(dir) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(e) if e.kind() == ErrorKind::DirectoryNotEmpty && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            result => return result,
+        }
+    }
+}
+
 async fn forward(input: &ProxyInput, password: Option<String>) -> Result<Forwarder> {
     Forwarder::start(Upstream {
         scheme: input.scheme,
@@ -626,7 +681,7 @@ fn forget_crash(dir: &Path) -> Result<()> {
     let fixed = match std::fs::read_to_string(&path) {
         Ok(text) if text.contains(CRASHED) => text.replace(CRASHED, NORMAL),
         // 首次启动约十秒内就崩溃时，标签页已有记录，配置还没写。
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound && profile.is_dir() => {
+        Err(error) if error.kind() == ErrorKind::NotFound && profile.is_dir() => {
             format!(r#"{{"profile":{{{NORMAL}}}}}"#)
         }
         _ => return Ok(()),
@@ -719,6 +774,32 @@ mod tests {
     #[test]
     fn name_cannot_add_a_flag_and_sandbox_stays_on() {
         assert!(!args(None, FirstPage::NewTab).contains(&"--no-sandbox".into()));
+    }
+
+    #[test]
+    fn removing_data_waits_for_a_process_that_is_still_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("env");
+        std::fs::create_dir_all(data.join("Crashpad")).unwrap();
+        let busy = data.join("Crashpad");
+        let (started, wait) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            let end = Instant::now() + Duration::from_millis(300);
+            for n in 0.. {
+                if Instant::now() > end || std::fs::write(busy.join(n.to_string()), "").is_err() {
+                    break;
+                }
+                if n == 100 {
+                    started.send(()).unwrap();
+                }
+            }
+        });
+        wait.recv().unwrap();
+        remove_data(&data).unwrap();
+        writer.join().unwrap();
+        assert!(!data.exists());
+        // 没启动过的环境没有目录。
+        remove_data(&data).unwrap();
     }
 
     #[test]

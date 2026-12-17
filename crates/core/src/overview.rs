@@ -60,7 +60,7 @@ pub struct Battery {
     pub charging: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Overview {
     /// 读取时间。
     pub at: i64,
