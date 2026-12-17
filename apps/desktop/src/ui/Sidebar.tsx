@@ -35,7 +35,7 @@ export function Sidebar({ items, current }: { items: readonly NavItem[]; current
     <aside className="sidebar" data-collapsed={collapsed || undefined}>
       <div className="sidebar__head" data-tauri-drag-region>
         <span className="logo">
-          <img src="/logo.svg" alt="" />
+          <img src="/logo.png" alt="" />
           <span className="sidebar__label">Bottreas 浏览器</span>
         </span>
       </div>

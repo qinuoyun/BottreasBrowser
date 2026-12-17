@@ -196,11 +196,6 @@ small.text-warn,
   height: 32px;
 }
 
-:root[data-theme="dark"] .logo img {
-  border-radius: 10px;
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.16);
-}
-
 .sidebar nav {
   display: flex;
   flex: 1;
