@@ -63,7 +63,7 @@ def apply(root: Path, platform: str, theme: Path, known: dict[str, set[bytes]]) 
                 count += 1
         if count:
             pak_path.write_bytes(pak.serialize())
-        changes.append(f"{pak_path.relative_to(root)}：换了 {count} 张图片")
+        changes.append(f"{pak_path.relative_to(root).as_posix()}：换了 {count} 张图片")
     missing = [path for path in REQUIRED if path not in used]
     if missing:
         raise ValueError(f"核心里找不到这些图片，可能是用别的图标编译的：{missing}")
@@ -76,7 +76,7 @@ def apply(root: Path, platform: str, theme: Path, known: dict[str, set[bytes]]) 
             if not target.is_file():
                 raise ValueError(f"{target} 不存在")
             shutil.copyfile(theme / name, target)
-            changes.append(f"{target.relative_to(root)}：已替换")
+            changes.append(f"{target.relative_to(root).as_posix()}：已替换")
     if platform == "windows-x64":
         # chrome.exe 的程序图标在 PE 资源里，还不能在这里换，只能随核心编译。
         changes.append("::warning::chrome.exe 的程序图标没有换，仍是编译核心时用的图标")
