@@ -116,6 +116,10 @@ jobs:
         if: inputs.resume_run != ''
         run: kernel/scripts/build.sh restore
 
+      - name: 更新补丁
+        if: inputs.resume_run != ''
+        run: kernel/scripts/build.sh update-patches
+
       - &build
         name: 编译
         id: build

@@ -55,7 +55,7 @@ sign() {
 }
 
 mkdir -p "$OUTPUT"
-tar -C "$WORK" -xzf "$INPUT"
+tar -C "$WORK" -xzf - < "$INPUT"
 [[ -f "$ROOT/chrome.exe" && -f "$ROOT/$VERSION/chrome.dll" ]] ||
   { echo "::error::输入里没有 $VERSION 的 chrome.exe 和 chrome.dll" >&2; exit 1; }
 

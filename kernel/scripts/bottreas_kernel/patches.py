@@ -13,6 +13,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import NamedTuple
 
@@ -112,7 +113,7 @@ def apply(src: Path, patches: list[Patch]) -> list[Patch]:
     if len(done) > len(patches):
         raise ValueError("源码上的补丁比现在的多，需要重新取源码")
     for record, patch in zip(done, patches):
-        if record != [patch.path.name, patch.sha256]:
+        if record[:2] != [patch.path.name, patch.sha256]:
             raise ValueError(f"{record[0]} 应用后又改过，需要重新取源码")
     applied = []
     for patch in patches[len(done):]:
@@ -127,10 +128,53 @@ def apply(src: Path, patches: list[Patch]) -> list[Patch]:
             )
             if result.returncode:
                 raise ValueError(f"{patch.path.name} 无法应用：\n{result.stderr.strip()}")
-        done.append([patch.path.name, patch.sha256])
+        done.append([patch.path.name, patch.sha256, patch.files])
         state_file.write_text(json.dumps(done, indent=1), "utf-8")
         applied.append(patch)
     return applied
+
+
+def update(src: Path, patches: list[Patch], tag: str) -> list[str]:
+    """让已经打过旧补丁的源码与现在的补丁一致，返回改写的文件。用于接着编译。
+
+    从源码仓库的 tag 取出原始文件，重新打一遍全部补丁，只改写内容不同的文件：
+    ninja 按修改时间判断，没变的文件不会重新编译。
+    """
+    state_file = src / STATE
+    if not state_file.exists():
+        raise ValueError(f"{src} 没有打过补丁，需要重新取源码")
+    files = sorted({file for patch in patches for file in patch.files})
+    # 早期的记录没有第三项。
+    before = {file for record in json.loads(state_file.read_text("utf-8"))
+              for names in record[2:] for file in names}
+    if gone := sorted(before - set(files)):
+        raise ValueError(f"这些文件不再由补丁修改，需要重新取源码：{gone}")
+    if renamed := [file for file in files if file.endswith((".grd", ".grdp", ".xtb"))]:
+        raise ValueError(f"界面文字已经改过名，不能只更新补丁：{renamed}")
+    changed = []
+    with tempfile.TemporaryDirectory() as tmp:
+        clean = Path(tmp) / "src"
+        clean.mkdir()
+        for file in needed_files(patches):
+            result = subprocess.run(
+                ["git", "cat-file", "blob", f"{tag}:{file}"], cwd=src, capture_output=True, env=_env(src))
+            if result.returncode:
+                raise ValueError(f"编译树里取不到 {tag} 的 {file}：{result.stderr.decode('utf-8', 'replace').strip()}")
+            (clean / file).parent.mkdir(parents=True, exist_ok=True)
+            (clean / file).write_bytes(result.stdout)
+        apply(clean, patches)
+        for file in files:
+            new, old = clean / file, src / file
+            if not new.exists():
+                if old.exists():
+                    old.unlink()
+                    changed.append(file)
+            elif not old.exists() or old.read_bytes() != new.read_bytes():
+                old.parent.mkdir(parents=True, exist_ok=True)
+                old.write_bytes(new.read_bytes())
+                changed.append(file)
+        state_file.write_bytes((clean / STATE).read_bytes())
+    return changed
 
 
 def _env(src: Path) -> dict[str, str]:
