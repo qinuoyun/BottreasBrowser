@@ -5,6 +5,10 @@ grit 用英文原文的指纹作为译文的 id。只改英文会让全部译文
 
 保留不改的：版权所有者 The Chromium Authors、ChromiumOS、“由 Chromium 开源项目
 实现”里指向该项目的链接文字，以及 desc 等不显示的属性。
+
+通用文字（generated_resources、components_strings）里也有几百条用 “Chrome” 指浏览器，
+同样改成 Bottreas。英文里提到 Chrome 应用商店、企业版、ChromeOS 这类专有名词的消息整条不改：
+译文无法逐词对应，只改一部分会出错。指谷歌服务的 “Google” 不改，那些是实际发给谷歌的说明。
 """
 
 import hashlib
@@ -14,6 +18,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 GRDS = ("chrome/app/chromium_strings.grd", "components/components_chromium_strings.grd")
+SHARED_GRDS = ("chrome/app/generated_resources.grd", "components/components_strings.grd")
 NAME = "Bottreas"
 
 ATTRS = r"""(?:[^>"']|"[^"]*"|'[^']*')*"""
@@ -21,6 +26,21 @@ TAG = re.compile(rf"(<{ATTRS}>)")
 MESSAGE = re.compile(rf"<!--.*?-->|(<message\b{ATTRS}(?<!/)>)(.*?)(</message>)", re.S)
 TRANSLATION = re.compile(rf"(<translation\b{ATTRS}>)(.*?)(</translation>)", re.S)
 OLD = re.compile(r"Chromium(?! ?OS)")
+# 前后不是字母就算一个词：中文里 “在Chrome中” 也要认出来，“Chromecast” 不算。
+CHROME = re.compile(r"(?:Google )?(?<![A-Za-z])Chrome(?![A-Za-z])")
+KEEP = re.compile(
+    r"(?<![A-Za-z])Chrome[ -](?:Web Store|web store|Enterprise|Apps?|apps?|Dino|dino|Remote Desktop|OS|"
+    r"Root|Education|Browser Cloud|[Ee]xtensions?|Sync|for Testing)(?![A-Za-z])|ChromeOS|Chromebook|ChromeVox"
+)
+
+
+class Rule(NamedTuple):
+    old: re.Pattern
+    keep: re.Pattern | None  # 英文正文匹配它的消息整条不改
+
+
+CHROMIUM_RULE = Rule(OLD, re.compile("Chromium Authors"))
+CHROME_RULE = Rule(CHROME, KEEP)
 
 
 class Report(NamedTuple):
@@ -33,18 +53,17 @@ def rebrand(src: Path) -> Report:
     total, translations, missing = 0, {}, {}
     xtbs: dict[Path, str] = {}
     grds: dict[Path, str] = {}
-    for name in GRDS:
+    for name, rule in (*((name, CHROMIUM_RULE) for name in GRDS), *((name, CHROME_RULE) for name in SHARED_GRDS)):
         grd = src / name
         ids: dict[str, str] = {}
         main = _read(grd)
-        parts = [grd.parent / part for part in re.findall(r'<part file="([^"]+)"', main)]
-        for path in (grd, *parts):
-            text = _read(path)
-            grds[path], count = _rewrite_messages(text, ids)
+        for path in _with_parts(grd):
+            text = xtbs.get(path) or grds.get(path) or _read(path)
+            grds[path], count = _rewrite_messages(text, ids, rule)
             total += count
         for match in re.finditer(r'<file path="([^"]+\.xtb)" lang="([^"]+)"', main):
             path, lang = grd.parent / match[1], match[2]
-            xtbs[path], found = _rewrite_translations(_read(path), ids)
+            xtbs[path], found = _rewrite_translations(xtbs.get(path) or _read(path), ids, rule)
             translations[lang] = translations.get(lang, 0) + len(found)
             missing[lang] = missing.get(lang, 0) + len(ids.keys() - found)
     # 先写译文再写原文：中途失败时重跑，仍能从原文算出同一份对照。
@@ -57,15 +76,25 @@ def _read(path: Path) -> str:
     return path.read_bytes().decode("utf-8")
 
 
-def _rewrite_messages(text: str, ids: dict[str, str]) -> tuple[str, int]:
+def _with_parts(grd: Path) -> list[Path]:
+    """grd 和它引用的 grdp，grdp 里还可以再引用 grdp。"""
+    found, pending = [], [grd]
+    while pending:
+        path = pending.pop(0)
+        found.append(path)
+        pending += [path.parent / part for part in re.findall(r'<part file="([^"]+)"', _read(path))]
+    return found
+
+
+def _rewrite_messages(text: str, ids: dict[str, str], rule: Rule = CHROMIUM_RULE) -> tuple[str, int]:
     count = 0
 
     def replace(match: re.Match) -> str:
         nonlocal count
         opening, body, closing = match.groups()
-        if opening is None or "Chromium Authors" in body:
+        if opening is None or (rule.keep and rule.keep.search(body)):
             return match[0]
-        new = _rename(body)
+        new = _rename(body, rule)
         if new == body:
             return match[0]
         count += 1
@@ -81,7 +110,7 @@ def _rewrite_messages(text: str, ids: dict[str, str]) -> tuple[str, int]:
     return MESSAGE.sub(replace, text), count
 
 
-def _rewrite_translations(text: str, ids: dict[str, str]) -> tuple[str, set[str]]:
+def _rewrite_translations(text: str, ids: dict[str, str], rule: Rule = CHROMIUM_RULE) -> tuple[str, set[str]]:
     found = set()
 
     def replace(match: re.Match) -> str:
@@ -90,12 +119,12 @@ def _rewrite_translations(text: str, ids: dict[str, str]) -> tuple[str, set[str]
         if old not in ids:
             return match[0]
         found.add(old)
-        return opening.replace(f'id="{old}"', f'id="{ids[old]}"') + _rename(body) + closing
+        return opening.replace(f'id="{old}"', f'id="{ids[old]}"') + _rename(body, rule) + closing
 
     return TRANSLATION.sub(replace, text), found
 
 
-def _rename(body: str) -> str:
+def _rename(body: str, rule: Rule = CHROMIUM_RULE) -> str:
     pieces = TAG.split(body)
     in_link = False
     for index, piece in enumerate(pieces):
@@ -105,7 +134,7 @@ def _rename(body: str) -> str:
             elif "END_LINK_CHROMIUM" in piece:
                 in_link = False
         elif not in_link:
-            pieces[index] = OLD.sub(NAME, piece)
+            pieces[index] = rule.old.sub(NAME, piece)
     return "".join(pieces)
 
 

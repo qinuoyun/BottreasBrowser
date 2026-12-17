@@ -48,6 +48,9 @@ class StringsTest(unittest.TestCase):
             (main.parent / "p.grdp").write_text(
                 '<grit-part><message name="IDS_P" desc="">Use Chromium</message></grit-part>', "utf-8")
             other.write_text("<grit></grit>", "utf-8")
+            for name in strings.SHARED_GRDS:
+                (src / name).parent.mkdir(parents=True, exist_ok=True)
+                (src / name).write_text("<grit></grit>", "utf-8")
             xtb = main.parent / "t/x_zh-CN.xtb"
             xtb.write_text(
                 f'<translation id="{ident("About Chromium")}">关于Chromium浏览器</translation>\n'
@@ -75,3 +78,48 @@ class StringsTest(unittest.TestCase):
 
             self.assertEqual(strings.rebrand(src).messages, 0)
             self.assertEqual(xtb.read_text("utf-8"), translated)
+
+    def test_shared_chrome(self):
+        ident = strings.message_id
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp)
+            for name in strings.GRDS:
+                (src / name).parent.mkdir(parents=True, exist_ok=True)
+                (src / name).write_text("<grit></grit>", "utf-8")
+            main, other = (src / name for name in strings.SHARED_GRDS)
+            other.parent.mkdir(parents=True, exist_ok=True)
+            other.write_text("<grit></grit>", "utf-8")
+            (main.parent / "t").mkdir(parents=True)
+            main.write_text("""<grit><translations><file path="t/g_zh-CN.xtb" lang="zh-CN" /></translations>
+<messages>
+<message name="IDS_SET" desc="">Open Chrome settings</message>
+<message name="IDS_GC" desc="">Google Chrome is trying to help</message>
+<message name="IDS_STORE" desc="">Get it from the Chrome Web Store for Chrome</message>
+<message name="IDS_CAST" desc="">Use Chromecast with ChromeOS</message>
+<message name="IDS_URL" desc="">Open chrome://settings</message>
+<part file="a.grdp" />
+</messages></grit>""", "utf-8")
+            (main.parent / "a.grdp").write_text('<grit-part><part file="b.grdp" /></grit-part>', "utf-8")
+            (main.parent / "b.grdp").write_text(
+                '<grit-part><message name="IDS_NESTED" desc="">Relaunch Chrome</message></grit-part>', "utf-8")
+            xtb = main.parent / "t/g_zh-CN.xtb"
+            xtb.write_text(
+                f'<translation id="{ident("Open Chrome settings")}">打开Chrome设置</translation>\n'
+                f'<translation id="{ident("Google Chrome is trying to help")}">Google Chrome 正在尝试帮忙</translation>\n'
+                f'<translation id="{ident("Get it from the Chrome Web Store for Chrome")}">从 Chrome 应用商店获取</translation>\n'
+                f'<translation id="{ident("Relaunch Chrome")}">重新启动 Chrome</translation>\n', "utf-8")
+
+            report = strings.rebrand(src)
+            self.assertEqual(report, (3, {"zh-CN": 3}, {"zh-CN": 0}))
+            text = main.read_text("utf-8")
+            self.assertIn(">Open Bottreas settings<", text)
+            self.assertIn(">Bottreas is trying to help<", text)
+            self.assertIn("Chrome Web Store for Chrome", text)
+            self.assertIn("Use Chromecast with ChromeOS", text)
+            self.assertIn("chrome://settings", text)
+            self.assertIn(">Relaunch Bottreas<", (main.parent / "b.grdp").read_text("utf-8"))
+            translated = xtb.read_text("utf-8")
+            self.assertIn(f'id="{ident("Open Bottreas settings")}">打开Bottreas设置<', translated)
+            self.assertIn(f'id="{ident("Bottreas is trying to help")}">Bottreas 正在尝试帮忙<', translated)
+            self.assertIn("从 Chrome 应用商店获取", translated)
+            self.assertIn(f'id="{ident("Relaunch Bottreas")}">重新启动 Bottreas<', translated)

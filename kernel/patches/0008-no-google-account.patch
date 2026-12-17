@@ -1,0 +1,38 @@
+标题: 不使用谷歌账号：隐藏“我与 Google”和“Chrome 中的 AI”，默认不允许登录
+目的: Bottreas 没有谷歌 API 密钥，谷歌登录、同步和 AI 功能都用不了，账号由主控的环境首页管理。
+  设置页对所有人隐藏 people 和 ai 两块（原本只在访客模式下隐藏），其余页面照常显示。
+  signin.allowed 默认改为 false，头像菜单、书签栏等处的登录和同步提示随之消失。
+影响文件:
+  chrome/browser/resources/settings/page_visibility.ts
+  components/signin/internal/identity_manager/primary_account_manager.cc
+验证: 能应用到 160.0.8195.20 的源码。未编译，效果未实测。
+
+diff --git a/chrome/browser/resources/settings/page_visibility.ts b/chrome/browser/resources/settings/page_visibility.ts
+index dc95893..4e8a358 100644
+--- a/chrome/browser/resources/settings/page_visibility.ts
++++ b/chrome/browser/resources/settings/page_visibility.ts
+@@ -46,7 +46,9 @@ export interface PrivacyPageVisibility {
+ 
+ function createPageVisibility(): PageVisibility|undefined {
+   if (!loadTimeData.getBoolean('isGuest')) {
+-    return undefined;
++    // Bottreas 没有谷歌账号、同步和 Chrome 中的 AI，整块隐藏。
++    // 其余页面不写，按原样显示。
++    return {people: false, ai: false};
+   }
+ 
+   // <if expr="not is_chromeos">
+diff --git a/components/signin/internal/identity_manager/primary_account_manager.cc b/components/signin/internal/identity_manager/primary_account_manager.cc
+index 7c0528c..66d0da0 100644
+--- a/components/signin/internal/identity_manager/primary_account_manager.cc
++++ b/components/signin/internal/identity_manager/primary_account_manager.cc
+@@ -338,7 +338,8 @@ void PrimaryAccountManager::RegisterProfilePrefs(PrefRegistrySimple* registry) {
+       prefs::kGoogleServicesSyncingUsernameMigratedToSignedIn, std::string());
+   registry->RegisterIntegerPref(prefs::kGoogleServicesSyncingUserMigrationType,
+                                 /*SyncToSigninMigrationType::kUnknown=*/0);
+-  registry->RegisterBooleanPref(prefs::kSigninAllowed, true);
++  // Bottreas 不登录谷歌账号：头像菜单和各处的登录、同步提示都不显示。
++  registry->RegisterBooleanPref(prefs::kSigninAllowed, false);
+   registry->RegisterBooleanPref(prefs::kSignedInWithCredentialProvider, false);
+   registry->RegisterBooleanPref(prefs::kExplicitBrowserSignin, false);
+   registry->RegisterBooleanPref(prefs::kPrimaryAccountSetAfterSigninMigration,

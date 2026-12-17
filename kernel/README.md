@@ -23,10 +23,12 @@
 | `docs/manifest.md` | 版本清单格式，供主控实现下载 |
 
 界面文字里的 “Chromium” 有几千处，分布在几十种语言里，做成补丁每次升级都会冲突，所以由 `kernel.py rebrand-strings` 在编译前改写。
+通用文字里指浏览器的 “Chrome” 也一并改成 Bottreas（约 1100 条消息）；提到 Chrome 应用商店、企业版、ChromeOS 等专有名词的消息整条不改，
+指谷歌服务的 “Google” 不改，因为那些是数据确实发给谷歌的说明。
 
 ## 补丁的验证情况
 
-7 个补丁已在三个平台上编译，“实测”一列是在 macOS 测试包上看到的。
+0001–0007 已在三个平台上编译，0008 和扩展的改名还没有编译，“实测”一列是在 macOS 测试包上看到的。
 
 | 补丁 | 编译 | 实测 |
 |---|---|---|
@@ -37,6 +39,7 @@
 | 0005 关闭自动填充服务器 | 是 | 未实测 |
 | 0006 关闭定时查询时间 | 是 | 未实测 |
 | 0007 管道调试不标记为自动化 | 是 | 只用管道时 `navigator.webdriver` 为 `false`；加 `--enable-automation`，或调用 `Emulation.setAutomationOverride` 后为 `true`，断开后恢复 `false` |
+| 0008 不使用谷歌账号（隐藏“我与 Google”“Chrome 中的 AI”，默认不允许登录） | 否 | 未实测 |
 
 0007 要在有界面模式下检查 `navigator.webdriver`（`--headless` 本身会设为 `true`）：只带 `--remote-debugging-pipe` 时为 `false`；
 加上 `--enable-automation` 时为 `true`；对页面会话调用 `Emulation.setAutomationOverride` 后为 `true`，断开会话后恢复 `false`。
