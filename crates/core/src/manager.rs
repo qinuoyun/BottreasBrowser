@@ -9,14 +9,14 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::json;
-use tokio::sync::{Notify, broadcast, watch};
+use tokio::sync::{Notify, broadcast, oneshot, watch};
 use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::cdp::Cdp;
 use crate::check::{CheckResult, DEFAULT_CHECK_URL, check};
 use crate::forwarder::Forwarder;
-use crate::home::{Checked, Home, Link};
+use crate::home::{Checked, Home, Link, Reader};
 use crate::model::{EnvFilter, EnvInput, Environment, Proxy, ProxyInput};
 use crate::overview::Overview;
 use crate::process::{self, Kernel};
@@ -27,6 +27,8 @@ use crate::{Error, ProxyError, Result};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
+/// 启动时等环境信息的时间，没读到的在后台接着读。
+const READ_WAIT: Duration = Duration::from_secs(5);
 const CHECK_URL_KEY: &str = "check_url";
 const TRASH_KEEP_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
@@ -453,25 +455,35 @@ impl Manager {
             return Err(error);
         }
 
-        // 在环境可用之前读完，外部调试客户端就不会看到多出来的页面。
-        let reader = self.homes().get(id).map(Home::reader);
-        let values = match reader {
-            Some(reader) => reader.read(&cdp).await,
+        let cdp = Arc::new(cdp);
+        // 先当作没读到，读到了再更新。只是供查看的信息，存不了也不影响使用。
+        let _ = self.store.save_overview(id, None);
+        let (reader, home) = {
+            let mut homes = self.homes();
+            let reader = homes.get(id).map(Home::reader);
+            // 不打开首页时，读完就关闭它的服务。
+            (reader, if keep_home { None } else { homes.remove(id) })
+        };
+        let reading = reader.map(|reader| {
+            let (first, ready) = oneshot::channel();
+            let (manager, id, cdp) = (self.clone(), id.to_string(), cdp.clone());
+            let task = tokio::spawn(async move {
+                manager.read_overview(&id, reader, &cdp, first).await;
+                drop(home);
+            });
+            (task, ready)
+        });
+        let reading = match reading {
+            Some((task, ready)) => {
+                let _ = timeout(READ_WAIT, ready).await;
+                Some(task)
+            }
             None => None,
         };
-        // 只是供查看的信息，存不了也不影响使用。
-        let _ = self.store.save_overview(id, values.as_ref());
-        if keep_home {
-            if let Some(home) = self.homes().get(id) {
-                home.finish_reading();
-            }
-        } else {
-            self.homes().remove(id);
-        }
 
         let (exit, exited) = watch::channel(false);
         let live = Live {
-            cdp: Arc::new(cdp),
+            cdp,
             ticket: Uuid::new_v4().simple().to_string(),
             pid,
             forwarder,
@@ -486,6 +498,11 @@ impl Manager {
         let (manager, id) = (self.clone(), id.to_string());
         tokio::spawn(async move {
             let clean = child.wait().await.is_ok_and(|status| status.success());
+            // 等它结束再改状态，不会影响下一次启动的读取。
+            if let Some(reading) = reading {
+                reading.abort();
+                let _ = reading.await;
+            }
             {
                 let mut slots = manager.slots();
                 let slot = slots.entry(id.clone()).or_default();
@@ -504,6 +521,31 @@ impl Manager {
             manager.changed(&id);
         });
         Ok(())
+    }
+
+    /// 读取环境信息并保存。`first` 在有了第一份结果，或确定没有结果时完成。
+    async fn read_overview(&self, id: &str, reader: Reader, cdp: &Cdp, first: oneshot::Sender<()>) {
+        let mut first = Some(first);
+        loop {
+            let finished = reader
+                .read(cdp, |values, done| {
+                    // 让路之后重读时，不用不全的结果覆盖已有的。
+                    if done || first.is_some() {
+                        let _ = self.store.save_overview(id, Some(&values));
+                        self.changed(id);
+                    }
+                    if !done && let Some(first) = first.take() {
+                        let _ = first.send(());
+                    }
+                })
+                .await;
+            reader.finish();
+            // 到这里页面已经关闭。
+            first.take();
+            if finished {
+                return;
+            }
+        }
     }
 
     /// 停止环境，等进程退出。没在运行则直接返回。
