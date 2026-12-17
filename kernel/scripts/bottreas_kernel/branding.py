@@ -15,7 +15,7 @@ REQUIRED = {
         "chromium/win/tiles/Logo.png",
         "chromium/win/tiles/SmallLogo.png",
     ),
-    "linux-x64": tuple(f"chromium/linux/product_logo_{size}.png" for size in (64, 128, 256)),
+    "linux-x64": tuple(f"chromium/linux/product_logo_{size}.png" for size in (24, 48, 64, 128, 256)),
 }
 COMMON = (
     "chromium/product_logo.svg",
