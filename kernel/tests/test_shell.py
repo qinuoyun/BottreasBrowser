@@ -268,6 +268,34 @@ class SignTest(ShellTest):
         with tarfile.open(self.dir / "D:temp/kernel-unsigned/unsigned.tar.gz") as archive:
             self.assertIn("./Bottreas.app/x", archive.getnames())
 
+    def test_assemble(self):
+        # 核心用仓库里现在的图标编译：认得出来，不用改；Chromium 原图标在另一个目录。
+        from bottreas_kernel import shell
+        from bottreas_kernel.pak import Pak
+        theme = KERNEL_DIR / "branding/theme"
+        upstream = self.dir / "upstream/chrome/app/theme"
+        for name in shell.theme_files(theme):
+            (upstream / name).parent.mkdir(parents=True, exist_ok=True)
+            (upstream / name).write_bytes(b"chromium " + name.encode())
+        core = self.dir / "core/bottreas-kernel"
+        core.mkdir(parents=True)
+        resources = {i: b"chromium " + name.encode() for i, name in enumerate(shell.REQUIRED, 10)}
+        (core / "resources.pak").write_bytes(Pak(1, resources).serialize())
+        (core / "chrome").write_text(f"#!/bin/bash\necho Bottreas {VERSION}\n")
+        (core / "chrome").chmod(0o755)
+        pack(self.dir / "core", self.dir / "unsigned.tar.gz")
+        with zipfile.ZipFile(self.dir / "kernel-unsigned-linux-x64.zip", "w") as artifact:
+            artifact.write(self.dir / "unsigned.tar.gz", "unsigned.tar.gz")
+        result = self.run_script("assemble.sh", self.dir / "kernel-unsigned-linux-x64.zip", "linux-x64",
+                                 self.dir / "dist", 3, UPSTREAM_ICONS=str(self.dir / "upstream"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"换了 {len(shell.REQUIRED)} 张图片", result.stdout)
+        package = self.dir / f"dist/bottreas-kernel-{VERSION}-3-linux-x64-unsigned.zip"
+        self.check_hash(package)
+        with zipfile.ZipFile(package) as archive:
+            pak = Pak.parse(archive.read("bottreas-kernel/resources.pak"))
+        self.assertEqual(pak.resources[10], (theme / shell.REQUIRED[0]).read_bytes())
+
     def test_linux_rejects_wrong_version(self):
         root = self.dir / "in/bottreas-kernel"
         root.mkdir(parents=True)

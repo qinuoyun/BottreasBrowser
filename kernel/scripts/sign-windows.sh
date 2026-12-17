@@ -73,4 +73,5 @@ rm -f "$OUTPUT/$NAME"
 OUTPUT="$(cd "$OUTPUT" && pwd)"
 # Git Bash 没有 zip 命令。
 (cd "$WORK" && "$PY" -m zipfile -c "$OUTPUT/$NAME" bottreas-kernel)
-(cd "$OUTPUT" && sha256sum "$NAME" | tee "$NAME.sha256")
+cd "$OUTPUT"
+if command -v sha256sum > /dev/null; then sha256sum "$NAME"; else shasum -a 256 "$NAME"; fi | tee "$NAME.sha256"

@@ -19,6 +19,7 @@
 | `scripts/kernel.py` | 检查新版本、应用补丁、改名、生成 GN 参数、清单签名与校验 |
 | `scripts/build.sh` | 取源码、编译、打包编译树 |
 | `scripts/sign-*.sh`、`package-linux.sh` | 签名并打成 zip；Linux 没有系统级签名，只打包 |
+| `scripts/assemble.sh` | 在本机把图标套到编译好的核心上再签名打包，见下文“本地组装” |
 | `docs/manifest.md` | 版本清单格式，供主控实现下载 |
 
 界面文字里的 “Chromium” 有几千处，分布在几十种语言里，做成补丁每次升级都会冲突，所以由 `kernel.py rebrand-strings` 在编译前改写。
@@ -90,6 +91,34 @@ python3 kernel/scripts/kernel.py verify-patches
 
 编译完成、只有打包或签名失败时，修好后填写 `package_run`（那次运行的 ID）重新打包，不用再编译。未签名产物保留 30 天。
 测试编译不检查图标是否齐全，所以不要拿它的产物做正式签名。
+
+## 本地组装
+
+内核分成两部分：
+
+- **核心**：要在 GitHub 上编译 8–14 小时。只有升级 Chromium、改补丁或 GN 参数时才需要重新编译。
+  产物是 GitHub 上的 `kernel-unsigned-<平台>`，只保留 30 天，要长期使用请另存一份。
+- **外壳**：图标等不需要编译的部分，在本机几十秒就能套到核心上，再签名打包。
+
+```bash
+kernel/scripts/assemble.sh <kernel-unsigned-平台.zip 或 unsigned.tar.gz> <平台> <输出目录> <包序号>
+```
+
+签名用的环境变量与 `sign-macos.sh`、`sign-windows.sh` 相同，不设置时打测试包。macOS 包要在 macOS 上组装；
+Linux 包可以在 macOS 上组装，但只有在 Linux 上才会试运行一次；Windows 包要正式签名时必须在 Windows 的 Git Bash 里组装。
+
+| 外壳内容 | macOS | Windows | Linux |
+|---|---|---|---|
+| 程序图标（程序坞、任务栏） | 换 `app.icns`、`Assets.car` | **不换**，`chrome.exe` 里的图标随核心编译 | 窗口图标在 `.pak` 里，会换 |
+| 界面里的图标（设置页、菜单） | 换 `.pak` 里的图片 | 同左 | 同左 |
+
+`.pak` 里的图片按内容认：凡是和 Chromium 原图或仓库历史上任意一版 Bottreas 图标完全相同的，换成 `branding/theme/` 里的新图。
+所以改了图标以后，用旧图标编译的核心也能组装。认不出必需的图片时会报错，不会打出半新半旧的包。
+
+还没有做的：默认设置、浏览器策略（macOS 和 Windows 上读的是系统位置，不在程序包里）、预装扩展。
+
+验证（2026-12-16）：用包序号 2 的 macOS 核心（Chromium 图标）在本机组装，33 秒；程序坞、Finder 和“关于”页面都显示机器人图标，
+`navigator.webdriver` 为 `false`，渲染、GPU、网络进程都在沙箱里。Windows 和 Linux 的核心还没有实际组装过。
 
 ## 发布后不能再改的名称
 

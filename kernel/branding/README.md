@@ -41,6 +41,6 @@ python3 kernel/scripts/make_icons.py --font <Roboto-Regular.ttf>
 没有换的图标：Windows 的 `chromium_doc.ico`、`chromium_pdf.ico`、`incognito.ico` 等（文件关联、无痕窗口用，内核不注册文件关联），
 `product_logo_22_mono.png` 和 Linux 的 `product_logo_32.xpm`，以及 Chrome 应用商店图标。
 
-接着编译不会更新图标，换了图标要从头编译。Windows 上已经为用户资料创建过的桌面快捷方式不会自动换成新图标。
+接着编译不会更新编译树里的图标。只改图标时不用重新编译，用 `scripts/assemble.sh` 在本机组装，见 [../README.md](../README.md) 的“本地组装”；Windows 的 `chrome.exe` 图标例外，要随核心重新编译。Windows 上已经为用户资料创建过的桌面快捷方式不会自动换成新图标。
 
 检查：`python3 kernel/scripts/kernel.py apply-branding <src 目录> --platform macos-arm64 --require`

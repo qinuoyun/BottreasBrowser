@@ -3,12 +3,13 @@
 
 import argparse
 import os
+import subprocess
 import sys
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
-from bottreas_kernel import KERNEL_DIR, PLATFORMS, branding, gnargs, patches, source, strings, version
+from bottreas_kernel import KERNEL_DIR, PLATFORMS, branding, gnargs, patches, shell, source, strings, version
 from bottreas_kernel.version import API_PLATFORMS, Version, latest
 
 
@@ -79,6 +80,41 @@ def apply_branding(args: argparse.Namespace) -> None:
         print(f"::warning::{message}")
     for name in branding.overlay(theme, args.src):
         print(f"替换 {name}")
+
+
+def known_icons(version: Version, theme: Path, upstream: Path, download: bool = True) -> dict[str, set[bytes]]:
+    """每个图标路径出现过的全部内容：Chromium 原来的，加上仓库历史里的每一版。"""
+    names = sorted(shell.theme_files(theme))
+    if download:
+        source.fetch(version, [f"{branding.THEME}/{name}" for name in names], upstream)
+    known = {name: {(upstream / branding.THEME / name).read_bytes()} for name in names}
+    try:
+        top = Path(subprocess.run(["git", "-C", str(theme), "rev-parse", "--show-toplevel"],
+                                  capture_output=True, text=True, check=True).stdout.strip())
+    except (OSError, subprocess.CalledProcessError):
+        print("::warning::不在 git 仓库里，只认 Chromium 原来的图标")
+        return known
+    prefix = theme.resolve().relative_to(top.resolve()).as_posix()
+    commits = subprocess.run(["git", "-C", str(top), "rev-list", "HEAD", "--", prefix],
+                             capture_output=True, text=True, check=True).stdout.split()
+    for commit in commits:
+        for name in names:
+            shown = subprocess.run(["git", "-C", str(top), "show", f"{commit}:{prefix}/{name}"],
+                                   capture_output=True)
+            if shown.returncode == 0:
+                known[name].add(shown.stdout)
+    return known
+
+
+def apply_shell(args: argparse.Namespace) -> None:
+    theme = KERNEL_DIR / "branding" / "theme"
+    with tempfile.TemporaryDirectory() as tmp:
+        if args.upstream:
+            known = known_icons(current(), theme, args.upstream, download=False)
+        else:
+            known = known_icons(current(), theme, Path(tmp))
+    for line in shell.apply(args.root, args.platform, theme, known):
+        print(line)
 
 
 def package_name(args: argparse.Namespace) -> None:
@@ -172,6 +208,10 @@ def parser() -> argparse.ArgumentParser:
     command.add_argument("src", type=Path)
     command.add_argument("--platform", choices=PLATFORMS, required=True)
     command.add_argument("--require", action="store_true", help="缺图标时失败，用于正式发布")
+    command = add("apply-shell", apply_shell, "把图标等外壳套到编译好的内核上，不用重新编译")
+    command.add_argument("root", type=Path, help="解开的 unsigned.tar.gz 所在目录")
+    command.add_argument("--upstream", type=Path, help="已下载的 Chromium 原图标（源码根目录的布局），不再下载")
+    command.add_argument("--platform", choices=PLATFORMS, required=True)
     command = add("package-name", package_name, "内核包的文件名")
     command.add_argument("--platform", choices=PLATFORMS, required=True)
     command.add_argument("--build", type=int, required=True)
