@@ -279,7 +279,7 @@ class SignTest(ShellTest):
             (upstream / name).write_bytes(b"chromium " + name.encode())
         core = self.dir / "core/bottreas-kernel"
         core.mkdir(parents=True)
-        resources = {i: b"chromium " + name.encode() for i, name in enumerate(shell.REQUIRED, 10)}
+        resources = {i: b"chromium " + name.encode() for i, name in enumerate((*shell.REQUIRED, *shell.LINUX_REQUIRED), 10)}
         (core / "resources.pak").write_bytes(Pak(1, resources).serialize())
         (core / "chrome").write_text(f"#!/bin/bash\necho Bottreas {VERSION}\n")
         (core / "chrome").chmod(0o755)
@@ -289,7 +289,7 @@ class SignTest(ShellTest):
         result = self.run_script("assemble.sh", self.dir / "kernel-unsigned-linux-x64.zip", "linux-x64",
                                  self.dir / "dist", 3, UPSTREAM_ICONS=str(self.dir / "upstream"))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f"换了 {len(shell.REQUIRED)} 张图片", result.stdout)
+        self.assertIn(f"换了 {len(shell.REQUIRED) + len(shell.LINUX_REQUIRED)} 张图片", result.stdout)
         package = self.dir / f"dist/bottreas-kernel-{VERSION}-3-linux-x64-unsigned.zip"
         self.check_hash(package)
         with zipfile.ZipFile(package) as archive:

@@ -27,10 +27,12 @@ MESSAGE = re.compile(rf"<!--.*?-->|(<message\b{ATTRS}(?<!/)>)(.*?)(</message>)",
 TRANSLATION = re.compile(rf"(<translation\b{ATTRS}>)(.*?)(</translation>)", re.S)
 OLD = re.compile(r"Chromium(?! ?OS)")
 # 前后不是字母就算一个词：中文里 “在Chrome中” 也要认出来，“Chromecast” 不算。
-CHROME = re.compile(r"(?:Google )?(?<![A-Za-z])Chrome(?![A-Za-z])")
+# 通用文字里条件编译出的 Chromium 版本也指浏览器。
+CHROME = re.compile(r"(?:Google )?(?<![A-Za-z])Chrom(?:e|ium)(?![A-Za-z])")
 KEEP = re.compile(
     r"(?<![A-Za-z])Chrome[ -](?:Web Store|web store|Enterprise|Apps?|apps?|Dino|dino|Remote Desktop|OS|"
-    r"Root|Education|Browser Cloud|[Ee]xtensions?|Sync|for Testing)(?![A-Za-z])|ChromeOS|Chromebook|ChromeVox"
+    r"Root|Education|Browser Cloud|[Ee]xtensions?|Sync|for Testing)(?![A-Za-z])|ChromeOS|Chromebook|ChromeVox|"
+    r"(?<![A-Za-z])Chromium (?:Authors|Projects?|OS|Certificate Transparency|open.source)"
 )
 
 

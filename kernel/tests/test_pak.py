@@ -33,18 +33,21 @@ class PakTest(unittest.TestCase):
             Pak.parse(b"\x05")
 
 
+ALL = (*shell.REQUIRED, *shell.LINUX_REQUIRED)
+
+
 class ShellTest(unittest.TestCase):
     def setUp(self):
         self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.theme = self.dir / "theme"
-        for name in (*shell.REQUIRED, *shell.MAC_BUNDLE):
+        for name in (*ALL, *shell.MAC_BUNDLE):
             path = self.theme / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(f"new {name}".encode())
         # 内容相同的两张新图片可以共用同一张旧图片。
         same = self.theme / "chromium/product_logo_16.png"
         same.write_bytes((self.theme / "default_100_percent/chromium/product_logo_16.png").read_bytes())
-        self.known = {name: {f"old {name}".encode()} for name in shell.REQUIRED}
+        self.known = {name: {f"old {name}".encode()} for name in ALL}
         self.known["chromium/product_logo_16.png"] = {b"old default_100_percent/chromium/product_logo_16.png"}
 
     def core(self, platform):
@@ -52,7 +55,7 @@ class ShellTest(unittest.TestCase):
         paks = root / ("Bottreas.app/Contents/Frameworks/F.framework/Resources"
                        if platform == "macos-arm64" else "bottreas-kernel")
         paks.mkdir(parents=True)
-        resources = {i: f"old {name}".encode() for i, name in enumerate(shell.REQUIRED, 10)}
+        resources = {i: f"old {name}".encode() for i, name in enumerate(ALL, 10)}
         resources[1] = b"something else"
         (paks / "resources.pak").write_bytes(Pak(1, resources, [(3, 0)]).serialize())
         (paks / "locales").mkdir()
@@ -67,7 +70,7 @@ class ShellTest(unittest.TestCase):
         root, pak = self.core("linux-x64")
         changes = shell.apply(root, "linux-x64", self.theme, self.known)
         # 两张新图片共用一张旧图片，核心里只有 len(REQUIRED) - 1 张对得上。
-        self.assertEqual(changes, [f"bottreas-kernel/resources.pak：换了 {len(shell.REQUIRED) - 1} 张图片"])
+        self.assertEqual(changes, [f"bottreas-kernel/resources.pak：换了 {len(ALL) - 1} 张图片"])
         resources = Pak.parse(pak.read_bytes()).resources
         self.assertEqual(resources[1], b"something else")
         self.assertEqual(resources[10], b"new default_100_percent/chromium/product_logo_16.png")

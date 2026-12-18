@@ -79,6 +79,13 @@ class StringsTest(unittest.TestCase):
             self.assertEqual(strings.rebrand(src).messages, 0)
             self.assertEqual(xtb.read_text("utf-8"), translated)
 
+    def test_shared_chromium(self):
+        rule = strings.CHROME_RULE
+        self.assertEqual(rule.old.sub(strings.NAME, "Relaunch Chromium"), "Relaunch Bottreas")
+        for text in ("The Chromium Authors", "The Chromium Projects", "Chromium Certificate Transparency Policy"):
+            self.assertTrue(rule.keep.search(text), text)
+        self.assertEqual(rule.old.sub(strings.NAME, "ChromiumOS"), "ChromiumOS")
+
     def test_merged_translations_kept_once(self):
         ident = strings.message_id
         chrome, chromium, same = ident("Open Chrome"), ident("Open Chromium"), ident("Open Bottreas")

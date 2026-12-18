@@ -17,6 +17,9 @@ REQUIRED = (
       for scale in (100, 200) for name in ("16", "32", "name_22", "name_22_white")),
     *(f"chromium/product_logo_{size}.png" for size in (16, 24, 64, 128, 256)),
 )
+# Linux 的 16 像素图标用 linux/ 下的文件，200% 资源包里不用通用的那张。
+LINUX_REQUIRED = ("default_100_percent/chromium/linux/product_logo_16.png",)
+LINUX_UNUSED = ("default_200_percent/chromium/product_logo_16.png",)
 MAC_BUNDLE = ("chromium/mac/app.icns", "chromium/mac/Assets.car")
 
 
@@ -64,7 +67,8 @@ def apply(root: Path, platform: str, theme: Path, known: dict[str, set[bytes]]) 
         if count:
             pak_path.write_bytes(pak.serialize())
         changes.append(f"{pak_path.relative_to(root).as_posix()}：换了 {count} 张图片")
-    missing = [path for path in REQUIRED if path not in used]
+    missing = [path for path in REQUIRED + LINUX_REQUIRED * (platform == "linux-x64")
+               if path not in used and path not in LINUX_UNUSED * (platform == "linux-x64")]
     if missing:
         raise ValueError(f"核心里找不到这些图片，可能是用别的图标编译的：{missing}")
     if platform == "macos-arm64":

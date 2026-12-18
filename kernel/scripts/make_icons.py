@@ -36,6 +36,8 @@ PLACED = [
     "chromium/win/tiles/Logo.png",
     "chromium/win/tiles/SmallLogo.png",
     *(f"default_{scale}_percent/chromium/product_logo_{size}.png" for scale in (100, 200) for size in (16, 32)),
+    # Linux 的 16 像素图标用单独的文件。
+    "default_100_percent/chromium/linux/product_logo_16.png",
 ]
 WORDMARKS = [
     f"default_{scale}_percent/chromium/product_logo_name_22{suffix}.png"
