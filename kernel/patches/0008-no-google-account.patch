@@ -4,8 +4,9 @@
   signin.allowed 默认改为 false，头像菜单、书签栏等处的登录和同步提示随之消失。
 影响文件:
   chrome/browser/resources/settings/page_visibility.ts
+  chrome/browser/resources/settings/route.ts
   components/signin/internal/identity_manager/primary_account_manager.cc
-验证: 能应用到 160.0.8195.20 和 160.0.8195.45 的源码。未编译，效果未实测。
+验证: page_visibility 与 primary_account_manager 已在 160.0.8195.45（包序号 2）macOS 实测生效；route.ts 默认落点修复已验证可应用到 160.0.8195.45，待下次编译实测。
 
 diff --git a/chrome/browser/resources/settings/page_visibility.ts b/chrome/browser/resources/settings/page_visibility.ts
 index dc95893..4e8a358 100644
@@ -36,3 +37,21 @@ index 7c0528c..66d0da0 100644
    registry->RegisterBooleanPref(prefs::kSignedInWithCredentialProvider, false);
    registry->RegisterBooleanPref(prefs::kExplicitBrowserSignin, false);
    registry->RegisterBooleanPref(prefs::kPrimaryAccountSetAfterSigninMigration,
+diff --git a/chrome/browser/resources/settings/route.ts b/chrome/browser/resources/settings/route.ts
+index 6fc01d2..8101356 100644
+--- a/chrome/browser/resources/settings/route.ts
++++ b/chrome/browser/resources/settings/route.ts
+@@ -467,8 +467,11 @@ export let routes: SettingsRoutes = Router.getInstance().getRoutes();
+ // Returns the "effective" route when at chrome://settings/.
+ export function getTopLevelRoute(): Route {
+   if (!loadTimeData.getBoolean('isGuest')) {
+-    return loadTimeData.getString('settingsRefresh2026') !== '' ? routes.BASIC :
+-                                                                  routes.PEOPLE;
++    if (loadTimeData.getString('settingsRefresh2026') !== '') {
++      return routes.BASIC;
++    }
++    // Bottreas 隐藏了 people 区块，默认落点改为首个可见菜单项，避免根路径右侧空白。
++    return pageVisibility?.people === false ? routes.AUTOFILL : routes.PEOPLE;
+   }
+ 
+   let guestTopLevelRoute = routes.SEARCH;

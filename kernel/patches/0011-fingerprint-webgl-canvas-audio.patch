@@ -1,0 +1,92 @@
+标题: 内核级指纹：WebGL 显卡元数据与 Canvas/Audio 确定性噪声
+目的: 在 Blink C++ 层按环境指纹配置输出 UNMASKED_VENDOR_WEBGL / UNMASKED_RENDERER_WEBGL，
+  并对 Canvas getImageData 与 AudioBuffer getChannelData 施加基于种子的稳定微小扰动。
+影响文件:
+  third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+  third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+  third_party/blink/renderer/modules/webaudio/audio_buffer.cc
+验证: 能应用到 160.0.8195.45 的源码。未编译，效果待 CI 编译后实测。
+
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+index 77543ff..00df129 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -64,6 +64,7 @@
+ #include "media/base/video_frame.h"
+ #include "media/gfx/paint_canvas_video_renderer.h"
+ #include "media/gfx/video_frame_shared_image_cache.h"
++#include "third_party/blink/public/common/bottreas_fingerprint.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/common/thread_safe_browser_interface_broker_proxy.h"
+ #include "third_party/blink/public/mojom/gpu/gpu.mojom-blink.h"
+@@ -4340,6 +4341,10 @@ ScriptValue WebGLRenderingContextBase::getParameter(ScriptState* script_state,
+       return ScriptValue::CreateNull(script_state->GetIsolate());
+     case WebGLDebugRendererInfo::kUnmaskedRendererWebgl:
+       if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
++        if (const BottreasFingerprint* fp = GetBottreasFingerprint();
++            fp && !fp->webgl_renderer.empty()) {
++          return WebGLAny(script_state, String::FromUTF8(fp->webgl_renderer));
++        }
+         return WebGLAny(script_state,
+                         String(ContextGL()->GetString(GL_RENDERER)));
+       }
+@@ -4349,6 +4354,10 @@ ScriptValue WebGLRenderingContextBase::getParameter(ScriptState* script_state,
+       return ScriptValue::CreateNull(script_state->GetIsolate());
+     case WebGLDebugRendererInfo::kUnmaskedVendorWebgl:
+       if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
++        if (const BottreasFingerprint* fp = GetBottreasFingerprint();
++            fp && !fp->webgl_vendor.empty()) {
++          return WebGLAny(script_state, String::FromUTF8(fp->webgl_vendor));
++        }
+         return WebGLAny(script_state,
+                         String(ContextGL()->GetString(GL_VENDOR)));
+       }
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+index c4ad3b1..bd0d8b5 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+@@ -47,6 +47,7 @@
+ #include "cc/paint/record_paint_canvas.h"
+ #include "cc/paint/skia_paint_canvas.h"
+ #include "components/viz/common/resources/shared_image_format.h"
++#include "third_party/blink/public/common/bottreas_fingerprint.h"
+ #include "components/viz/common/resources/shared_image_format_utils.h"
+ #include "components/viz/common/resources/transferable_resource.h"
+ #include "gpu/command_buffer/client/raster_interface.h"
+@@ -1685,6 +1686,11 @@ ImageData* BaseRenderingContext2D::getImageDataInternal(
+       SkIRect bounds =
+           snapshot->PaintImageForCurrentFrame().GetSkImageInfo().bounds();
+       DCHECK(!bounds.intersect(SkIRect::MakeXYWH(sx, sy, sw, sh)));
++    } else if (image_data->GetSkPixmap().colorType() == kRGBA_8888_SkColorType ||
++               image_data->GetSkPixmap().colorType() == kBGRA_8888_SkColorType) {
++      ApplyBottreasCanvasNoise(
++          static_cast<uint8_t*>(image_data->GetSkPixmap().writable_addr()),
++          image_data->GetSkPixmap().computeByteSize(), sw, sh);
+     }
+   }
+ 
+diff --git a/third_party/blink/renderer/modules/webaudio/audio_buffer.cc b/third_party/blink/renderer/modules/webaudio/audio_buffer.cc
+index 9a66186..e24e4e3 100644
+--- a/third_party/blink/renderer/modules/webaudio/audio_buffer.cc
++++ b/third_party/blink/renderer/modules/webaudio/audio_buffer.cc
+@@ -33,6 +33,7 @@
+ #include "base/check_op.h"
+ #include "base/compiler_specific.h"
+ #include "base/containers/span.h"
++#include "third_party/blink/public/common/bottreas_fingerprint.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_audio_buffer_options.h"
+ #include "third_party/blink/renderer/modules/webaudio/base_audio_context.h"
+ #include "third_party/blink/renderer/platform/audio/audio_bus.h"
+@@ -220,7 +221,11 @@ NotShared<DOMFloat32Array> AudioBuffer::getChannelData(unsigned channel_index) {
+     return NotShared<DOMFloat32Array>(nullptr);
+   }
+ 
+-  return NotShared<DOMFloat32Array>(channels_[channel_index].Get());
++  DOMFloat32Array* channel = channels_[channel_index].Get();
++  if (channel && channel->length() > 0 && channel->Data()) {
++    ApplyBottreasAudioNoise(channel->Data(), channel->length(), channel_index);
++  }
++  return NotShared<DOMFloat32Array>(channel);
+ }
+ 
+ void AudioBuffer::copyFromChannel(NotShared<DOMFloat32Array> destination,

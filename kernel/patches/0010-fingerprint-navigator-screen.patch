@@ -1,0 +1,141 @@
+标题: 内核级指纹：Navigator 硬件参数与 Screen 尺寸原生覆盖
+目的: 在 Blink C++ 层按环境指纹配置输出 navigator.platform、vendor、
+  hardwareConcurrency、deviceMemory 与 screen 宽高，不通过 JS hook 注入。
+影响文件:
+  third_party/blink/renderer/core/frame/navigator_id.cc
+  third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
+  third_party/blink/renderer/core/frame/navigator_device_memory.cc
+  third_party/blink/renderer/core/frame/screen.cc
+验证: 能应用到 160.0.8195.45 的源码。未编译，效果待 CI 编译后实测。
+
+diff --git a/third_party/blink/renderer/core/frame/navigator_id.cc b/third_party/blink/renderer/core/frame/navigator_id.cc
+index 7ff6522..d2ffe75 100644
+--- a/third_party/blink/renderer/core/frame/navigator_id.cc
++++ b/third_party/blink/renderer/core/frame/navigator_id.cc
+@@ -34,6 +34,7 @@
+ #include "base/feature_list.h"
+ #include "base/no_destructor.h"
+ #include "build/build_config.h"
++#include "third_party/blink/public/common/bottreas_fingerprint.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
+ 
+@@ -60,6 +61,10 @@ String NavigatorID::appVersion() {
+ }
+ 
+ String NavigatorID::platform() const {
++  if (const BottreasFingerprint* fp = GetBottreasFingerprint();
++      fp && !fp->platform.empty()) {
++    return String::FromUTF8(fp->platform);
++  }
+ #if BUILDFLAG(IS_MAC)
+   // Match Safari and Mozilla on Mac x86.
+   return "MacIntel";
+@@ -98,6 +103,10 @@ String NavigatorID::vendor() const {
+   // https://www.w3.org/Bugs/Public/show_bug.cgi?id=27786
+   // https://groups.google.com/a/chromium.org/forum/#!topic/blink-dev/QrgyulnqvmE
+   // https://html.spec.whatwg.org/multipage/system-state.html#dom-navigator-vendor
++  if (const BottreasFingerprint* fp = GetBottreasFingerprint();
++      fp && !fp->vendor.empty()) {
++    return String::FromUTF8(fp->vendor);
++  }
+   return "Google Inc.";
+ }
+ 
+diff --git a/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc b/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
+index f5c0db2..6cb4b87 100644
+--- a/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
++++ b/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
+@@ -5,10 +5,15 @@
+ #include "third_party/blink/renderer/core/frame/navigator_concurrent_hardware.h"
+ 
+ #include "base/system/sys_info.h"
++#include "third_party/blink/public/common/bottreas_fingerprint.h"
+ 
+ namespace blink {
+ 
+ unsigned NavigatorConcurrentHardware::hardwareConcurrency() const {
++  if (const BottreasFingerprint* fp = GetBottreasFingerprint();
++      fp && fp->hardware_concurrency > 0) {
++    return fp->hardware_concurrency;
++  }
+   return static_cast<unsigned>(base::SysInfo::NumberOfProcessors());
+ }
+ 
+diff --git a/third_party/blink/renderer/core/frame/navigator_device_memory.cc b/third_party/blink/renderer/core/frame/navigator_device_memory.cc
+index 05fa33e..7fc26a5 100644
+--- a/third_party/blink/renderer/core/frame/navigator_device_memory.cc
++++ b/third_party/blink/renderer/core/frame/navigator_device_memory.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/core/frame/navigator_device_memory.h"
+ 
++#include "third_party/blink/public/common/bottreas_fingerprint.h"
+ #include "third_party/blink/public/common/device_memory/approximated_device_memory.h"
+ #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-shared.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+@@ -12,6 +13,10 @@
+ namespace blink {
+ 
+ float NavigatorDeviceMemory::deviceMemory() const {
++  if (const BottreasFingerprint* fp = GetBottreasFingerprint();
++      fp && fp->device_memory > 0.0f) {
++    return fp->device_memory;
++  }
+   return ApproximatedDeviceMemory::GetApproximatedDeviceMemory();
+ }
+ 
+diff --git a/third_party/blink/renderer/core/frame/screen.cc b/third_party/blink/renderer/core/frame/screen.cc
+index 8bc2c67..2b301c9 100644
+--- a/third_party/blink/renderer/core/frame/screen.cc
++++ b/third_party/blink/renderer/core/frame/screen.cc
+@@ -31,6 +31,7 @@
+ #include "base/no_destructor.h"
+ #include "base/numerics/safe_conversions.h"
+ #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"
++#include "third_party/blink/public/common/bottreas_fingerprint.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/event_target_names.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+@@ -91,12 +92,20 @@ bool Screen::AreWebExposedScreenPropertiesEqual(
+ int Screen::height() const {
+   if (!DomWindow())
+     return 0;
++  if (const BottreasFingerprint* fp = GetBottreasFingerprint();
++      fp && fp->screen_height > 0) {
++    return fp->screen_height;
++  }
+   return GetRect(/*available=*/false).height();
+ }
+ 
+ int Screen::width() const {
+   if (!DomWindow())
+     return 0;
++  if (const BottreasFingerprint* fp = GetBottreasFingerprint();
++      fp && fp->screen_width > 0) {
++    return fp->screen_width;
++  }
+   return GetRect(/*available=*/false).width();
+ }
+ 
+@@ -134,12 +143,20 @@ int Screen::availTop() const {
+ int Screen::availHeight() const {
+   if (!DomWindow())
+     return 0;
++  if (const BottreasFingerprint* fp = GetBottreasFingerprint();
++      fp && fp->screen_height > 40) {
++    return fp->screen_height - 40;
++  }
+   return GetRect(/*available=*/true).height();
+ }
+ 
+ int Screen::availWidth() const {
+   if (!DomWindow())
+     return 0;
++  if (const BottreasFingerprint* fp = GetBottreasFingerprint();
++      fp && fp->screen_width > 0) {
++    return fp->screen_width;
++  }
+   return GetRect(/*available=*/true).width();
+ }
+ 

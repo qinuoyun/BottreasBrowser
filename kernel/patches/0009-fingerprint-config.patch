@@ -1,0 +1,341 @@
+标题: 内核级指纹配置通道：--bottreas-fingerprint 与沙箱安全传递
+目的: 主控启动环境时通过 --bottreas-fingerprint=<json路径> 传入该环境的自洽指纹配置。
+  浏览器主进程读取 JSON 后编码到 --bottreas-fingerprint-data 传递给沙箱渲染进程，
+  渲染进程无需文件系统权限即可只读解析，不破坏 Chromium 沙箱。
+影响文件:
+  content/public/common/content_switches.h
+  content/public/common/content_switches.cc
+  content/browser/renderer_host/render_process_host_impl.cc
+  third_party/blink/public/common/BUILD.gn
+  third_party/blink/public/common/bottreas_fingerprint.h
+  third_party/blink/common/BUILD.gn
+  third_party/blink/common/bottreas_fingerprint.cc
+验证: 能应用到 160.0.8195.45 的源码。未编译，效果待 CI 编译后实测。
+
+diff --git a/content/public/common/content_switches.h b/content/public/common/content_switches.h
+index ebb5a0d..e0b3939 100644
+--- a/content/public/common/content_switches.h
++++ b/content/public/common/content_switches.h
+@@ -165,6 +165,8 @@ CONTENT_EXPORT extern const char kProcessPerTab[];
+ CONTENT_EXPORT extern const char kProcessType[];
+ CONTENT_EXPORT extern const char kPseudonymizationSaltHandle[];
+ CONTENT_EXPORT extern const char kReduceUserAgentMinorVersion[];
++CONTENT_EXPORT extern const char kBottreasFingerprint[];
++CONTENT_EXPORT extern const char kBottreasFingerprintData[];
+ CONTENT_EXPORT extern const char kRemoteDebuggingPipe[];
+ CONTENT_EXPORT extern const char kRemoteDebuggingPort[];
+ CONTENT_EXPORT extern const char kRemoteAllowOrigins[];
+diff --git a/content/public/common/content_switches.cc b/content/public/common/content_switches.cc
+index bb9949e..db8d263 100644
+--- a/content/public/common/content_switches.cc
++++ b/content/public/common/content_switches.cc
+@@ -582,6 +582,10 @@ const char kReduceUserAgentMinorVersion[] = "reduce-user-agent-minor-version";
+ // specified in the 'remote-debugging-io-pipes' switch.
+ // Optionally, specifies the format for the protocol messages, can be either
+ // "JSON" (the default) or "CBOR".
++// Bottreas 指纹配置文件路径（浏览器主进程读取）及传给沙箱渲染进程的 Base64 负载。
++const char kBottreasFingerprint[] = "bottreas-fingerprint";
++const char kBottreasFingerprintData[] = "bottreas-fingerprint-data";
++
+ const char kRemoteDebuggingPipe[] = "remote-debugging-pipe";
+ 
+ // Enables remote debug over HTTP on the specified port.
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index 563fda1..981af72 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -18,7 +18,11 @@
+ #include <utility>
+ #include <vector>
+ 
++#include <fstream>
++#include <sstream>
++
+ #include "base/atomicops.h"
++#include "base/base64.h"
+ #include "base/base_switches.h"
+ #include "base/byte_size.h"
+ #include "base/clang_profiling_buildflags.h"
+@@ -4127,6 +4131,30 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+         renderer_cmd);
+   }
+ 
++  // Bottreas: 主进程读取指纹 JSON 并经命令行 Base64 传递给沙箱渲染进程，渲染进程不访问文件系统。
++  if (browser_cmd.HasSwitch(switches::kBottreasFingerprint)) {
++    static const base::NoDestructor<std::string> kCachedFingerprintData(
++        [&browser_cmd]() -> std::string {
++          base::FilePath path =
++              browser_cmd.GetSwitchValuePath(switches::kBottreasFingerprint);
++          std::ifstream in(path.value(), std::ios::binary);
++          if (!in) {
++            return std::string();
++          }
++          std::ostringstream ss;
++          ss << in.rdbuf();
++          std::string raw = ss.str();
++          if (raw.empty() || raw.size() > 64 * 1024) {
++            return std::string();
++          }
++          return base::Base64Encode(raw);
++        }());
++    if (!kCachedFingerprintData->empty()) {
++      renderer_cmd->AppendSwitchASCII(switches::kBottreasFingerprintData,
++                                      *kCachedFingerprintData);
++    }
++  }
++
+ #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)
+   // If gpu compositing is not being used, tell the renderer at startup. This
+   // is inherently racey, as it may change while the renderer is being
+diff --git a/third_party/blink/public/common/BUILD.gn b/third_party/blink/public/common/BUILD.gn
+index e8d6fab..aaea521 100644
+--- a/third_party/blink/public/common/BUILD.gn
++++ b/third_party/blink/public/common/BUILD.gn
+@@ -141,6 +141,7 @@ source_set("headers") {
+     "css/page_size_type.h",
+     "css/scripting.h",
+     "custom_handlers/protocol_handler_utils.h",
++    "bottreas_fingerprint.h",
+     "device_memory/approximated_device_memory.h",
+     "dom/dom_node_id.h",
+     "dom_storage/session_storage_namespace_id.h",
+diff --git a/third_party/blink/public/common/bottreas_fingerprint.h b/third_party/blink/public/common/bottreas_fingerprint.h
+new file mode 100644
+index 0000000..0105e64
+--- /dev/null
++++ b/third_party/blink/public/common/bottreas_fingerprint.h
+@@ -0,0 +1,56 @@
++// Copyright 2026 Bottreas Authors.
++// 只读内核级指纹配置，由浏览器主进程经命令行 Base64 传递给渲染进程。
++
++#ifndef THIRD_PARTY_BLINK_PUBLIC_COMMON_BOTTREAS_FINGERPRINT_H_
++#define THIRD_PARTY_BLINK_PUBLIC_COMMON_BOTTREAS_FINGERPRINT_H_
++
++#include <cstddef>
++#include <cstdint>
++#include <string>
++#include <vector>
++
++#include "third_party/blink/public/common/common_export.h"
++
++namespace blink {
++
++struct BLINK_COMMON_EXPORT BottreasFingerprint {
++  BottreasFingerprint();
++  BottreasFingerprint(const BottreasFingerprint&);
++  BottreasFingerprint& operator=(const BottreasFingerprint&);
++  ~BottreasFingerprint();
++
++  bool enabled = false;
++  uint32_t seed = 0;
++  std::string user_agent;
++  std::string platform;
++  std::string vendor;
++  std::string timezone;
++  std::vector<std::string> languages;
++  int screen_width = 0;
++  int screen_height = 0;
++  double device_pixel_ratio = 0.0;
++  unsigned hardware_concurrency = 0;
++  float device_memory = 0.0f;
++  std::string webgl_vendor;
++  std::string webgl_renderer;
++  bool canvas_noise = false;
++  bool audio_noise = false;
++};
++
++// 返回当前进程的只读指纹配置；未启用或未提供时返回 nullptr。
++BLINK_COMMON_EXPORT const BottreasFingerprint* GetBottreasFingerprint();
++
++// 基于种子对 RGBA 像素缓冲区施加稳定、可复现的极微小扰动（±1 LSB）。
++BLINK_COMMON_EXPORT void ApplyBottreasCanvasNoise(uint8_t* rgba,
++                                                  size_t byte_len,
++                                                  int width,
++                                                  int height);
++
++// 基于种子对音频浮点采样施加稳定、可复现的极微小扰动（约 1e-6）。
++BLINK_COMMON_EXPORT void ApplyBottreasAudioNoise(float* samples,
++                                                 size_t sample_count,
++                                                 unsigned channel_index);
++
++}  // namespace blink
++
++#endif  // THIRD_PARTY_BLINK_PUBLIC_COMMON_BOTTREAS_FINGERPRINT_H_
+diff --git a/third_party/blink/common/BUILD.gn b/third_party/blink/common/BUILD.gn
+index 3551692..03018cc 100644
+--- a/third_party/blink/common/BUILD.gn
++++ b/third_party/blink/common/BUILD.gn
+@@ -150,6 +150,7 @@ source_set("common") {
+     "crash_helpers.cc",
+     "crash_helpers.h",
+     "custom_handlers/protocol_handler_utils.cc",
++    "bottreas_fingerprint.cc",
+     "device_memory/approximated_device_memory.cc",
+     "dom_storage/session_storage_namespace_id.cc",
+     "features.cc",
+diff --git a/third_party/blink/common/bottreas_fingerprint.cc b/third_party/blink/common/bottreas_fingerprint.cc
+new file mode 100644
+index 0000000..b3b1304
+--- /dev/null
++++ b/third_party/blink/common/bottreas_fingerprint.cc
+@@ -0,0 +1,160 @@
++// Copyright 2026 Bottreas Authors.
++
++#include "third_party/blink/public/common/bottreas_fingerprint.h"
++
++#include <algorithm>
++#include <cmath>
++#include <cstring>
++#include <optional>
++
++#include "base/base64.h"
++#include "base/command_line.h"
++#include "base/json/json_reader.h"
++#include "base/no_destructor.h"
++#include "base/values.h"
++
++namespace blink {
++
++namespace {
++
++constexpr char kFingerprintDataSwitch[] = "bottreas-fingerprint-data";
++
++uint64_t Mix64(uint64_t x) {
++  x += 0x9e3779b97f4a7c15ULL;
++  x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
++  x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
++  return x ^ (x >> 31);
++}
++
++std::optional<BottreasFingerprint> ParseFromCommandLine() {
++  const base::CommandLine* cmd = base::CommandLine::ForCurrentProcess();
++  if (!cmd || !cmd->HasSwitch(kFingerprintDataSwitch)) {
++    return std::nullopt;
++  }
++  std::string raw;
++  if (!base::Base64Decode(cmd->GetSwitchValueASCII(kFingerprintDataSwitch),
++                          &raw)) {
++    return std::nullopt;
++  }
++  std::optional<base::Value::Dict> dict =
++      base::JSONReader::ReadDict(raw, base::JSON_PARSE_RFC);
++  if (!dict) {
++    return std::nullopt;
++  }
++  if (!dict->FindBool("enabled").value_or(true)) {
++    return std::nullopt;
++  }
++  BottreasFingerprint fp;
++  fp.enabled = true;
++  if (std::optional<int> seed = dict->FindInt("seed")) {
++    fp.seed = static_cast<uint32_t>(*seed);
++  }
++  if (const std::string* v = dict->FindString("user_agent")) {
++    fp.user_agent = *v;
++  }
++  if (const std::string* v = dict->FindString("platform")) {
++    fp.platform = *v;
++  }
++  if (const std::string* v = dict->FindString("vendor")) {
++    fp.vendor = *v;
++  }
++  if (const std::string* v = dict->FindString("timezone")) {
++    fp.timezone = *v;
++  }
++  if (const base::Value::List* langs = dict->FindList("languages")) {
++    for (const base::Value& item : *langs) {
++      if (item.is_string()) {
++        fp.languages.push_back(item.GetString());
++      }
++    }
++  }
++  fp.screen_width = dict->FindInt("screen_width").value_or(0);
++  fp.screen_height = dict->FindInt("screen_height").value_or(0);
++  fp.device_pixel_ratio = dict->FindDouble("device_pixel_ratio").value_or(0.0);
++  if (std::optional<int> hc = dict->FindInt("hardware_concurrency")) {
++    if (*hc > 0) {
++      fp.hardware_concurrency = static_cast<unsigned>(*hc);
++    }
++  }
++  if (std::optional<double> mem = dict->FindDouble("device_memory")) {
++    if (*mem > 0.0) {
++      fp.device_memory = static_cast<float>(*mem);
++    }
++  }
++  if (const std::string* v = dict->FindString("webgl_vendor")) {
++    fp.webgl_vendor = *v;
++  }
++  if (const std::string* v = dict->FindString("webgl_renderer")) {
++    fp.webgl_renderer = *v;
++  }
++  fp.canvas_noise = dict->FindBool("canvas_noise").value_or(false);
++  fp.audio_noise = dict->FindBool("audio_noise").value_or(false);
++  return fp;
++}
++
++}  // namespace
++
++BottreasFingerprint::BottreasFingerprint() = default;
++BottreasFingerprint::BottreasFingerprint(const BottreasFingerprint&) = default;
++BottreasFingerprint& BottreasFingerprint::operator=(
++    const BottreasFingerprint&) = default;
++BottreasFingerprint::~BottreasFingerprint() = default;
++
++const BottreasFingerprint* GetBottreasFingerprint() {
++  static const base::NoDestructor<std::optional<BottreasFingerprint>> kInstance(
++      ParseFromCommandLine());
++  return kInstance->has_value() ? &(**kInstance) : nullptr;
++}
++
++void ApplyBottreasCanvasNoise(uint8_t* rgba,
++                              size_t byte_len,
++                              int width,
++                              int height) {
++  const BottreasFingerprint* fp = GetBottreasFingerprint();
++  if (!fp || !fp->canvas_noise || !rgba || byte_len < 4 || width <= 0 ||
++      height <= 0) {
++    return;
++  }
++  const size_t pixel_count = byte_len / 4;
++  // 稀疏扰动少量非透明像素的低位，视觉不可感知且同一环境内每次读取完全稳定。
++  const size_t step = std::max<size_t>(1, pixel_count / 32);
++  for (size_t idx = 0; idx < pixel_count; idx += step) {
++    uint8_t* px = rgba + idx * 4;
++    if (px[3] == 0) {
++      continue;
++    }
++    uint64_t h = Mix64((static_cast<uint64_t>(fp->seed) << 32) ^
++                       (static_cast<uint64_t>(width) << 16) ^
++                       static_cast<uint64_t>(height) ^
++                       static_cast<uint64_t>(idx));
++    size_t channel = static_cast<size_t>(h % 3);
++    int delta = (h & 8) ? 1 : -1;
++    int val = static_cast<int>(px[channel]) + delta;
++    px[channel] = static_cast<uint8_t>(std::clamp(val, 0, 255));
++  }
++}
++
++void ApplyBottreasAudioNoise(float* samples,
++                             size_t sample_count,
++                             unsigned channel_index) {
++  const BottreasFingerprint* fp = GetBottreasFingerprint();
++  if (!fp || !fp->audio_noise || !samples || sample_count == 0) {
++    return;
++  }
++  const size_t step = std::max<size_t>(1, sample_count / 64);
++  for (size_t i = 0; i < sample_count; i += step) {
++    if (samples[i] == 0.0f || !std::isfinite(samples[i])) {
++      continue;
++    }
++    uint64_t h = Mix64((static_cast<uint64_t>(fp->seed) << 32) ^
++                       (static_cast<uint64_t>(channel_index) << 24) ^
++                       static_cast<uint64_t>(i));
++    // 幂等改写尾数最低位，多次调用 getChannelData 结果完全一致。
++    uint32_t bits = 0;
++    std::memcpy(&bits, &samples[i], sizeof(bits));
++    bits = (bits & ~1u) | static_cast<uint32_t>(h & 1u);
++    std::memcpy(&samples[i], &bits, sizeof(bits));
++  }
++}
++
++}  // namespace blink
