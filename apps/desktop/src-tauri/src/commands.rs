@@ -6,7 +6,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use bottreas_core::Error;
+use bottreas_core::ai::{AiConfigInput, AiConfigView, AiTestResult};
 use bottreas_core::check::{CheckResult, DEFAULT_CHECK_URL};
+use bottreas_core::fingerprint::{
+    self, ConsistencyIssue, FingerprintConfig, FingerprintTemplate, OsProfile,
+};
 use bottreas_core::manager::{EnvView, Manager};
 use bottreas_core::model::{EnvFilter, EnvInput, Group, Proxy, ProxyInput};
 use bottreas_core::overview::Overview;
@@ -49,6 +53,9 @@ pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'stat
         env_restore,
         env_purge,
         env_overview,
+        fingerprint_templates,
+        fingerprint_generate,
+        fingerprint_validate,
         group_list,
         group_create,
         group_delete,
@@ -65,6 +72,9 @@ pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'stat
         api_configure,
         api_token,
         api_token_rotate,
+        ai_config_get,
+        ai_config_set,
+        ai_config_test,
         kernel_status,
         kernel_check_update,
         kernel_install,
@@ -121,6 +131,24 @@ fn env_purge(app: State<'_, Desktop>, id: &str) -> Reply {
 #[command(async)]
 fn env_overview(app: State<'_, Desktop>, id: &str) -> Reply<Option<Overview>> {
     Ok(app.manager.overview(id)?)
+}
+
+// ---- 指纹 ----
+
+#[command(async)]
+fn fingerprint_templates() -> Reply<Vec<FingerprintTemplate>> {
+    Ok(fingerprint::templates())
+}
+
+#[command(async)]
+fn fingerprint_generate(os: OsProfile, seed: Option<u32>) -> Reply<FingerprintConfig> {
+    Ok(fingerprint::generate(os, seed))
+}
+
+#[command(async)]
+fn fingerprint_validate(config: FingerprintConfig) -> Reply<Vec<ConsistencyIssue>> {
+    config.validate()?;
+    Ok(config.check_consistency())
 }
 
 // ---- 分组 ----
@@ -232,6 +260,23 @@ async fn api_token(app: State<'_, Desktop>) -> Reply<String> {
 #[command]
 async fn api_token_rotate(app: State<'_, Desktop>) -> Reply<String> {
     Ok(app.api.rotate_token().await?)
+}
+
+// ---- AI 侧栏 ----
+
+#[command(async)]
+fn ai_config_get(app: State<'_, Desktop>) -> Reply<AiConfigView> {
+    Ok(app.manager.ai_config()?)
+}
+
+#[command(async)]
+fn ai_config_set(app: State<'_, Desktop>, input: AiConfigInput) -> Reply<AiConfigView> {
+    Ok(app.manager.set_ai_config(&input)?)
+}
+
+#[command]
+async fn ai_config_test(app: State<'_, Desktop>, input: AiConfigInput) -> Reply<AiTestResult> {
+    Ok(app.manager.test_ai_config(&input).await?)
 }
 
 // ---- 内核 ----

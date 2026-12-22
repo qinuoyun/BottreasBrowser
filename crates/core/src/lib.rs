@@ -1,6 +1,8 @@
+pub mod ai;
 pub mod cdp;
 pub mod check;
 mod error;
+pub mod fingerprint;
 pub mod forwarder;
 pub mod home;
 pub mod manager;

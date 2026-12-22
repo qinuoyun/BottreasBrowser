@@ -1,13 +1,18 @@
 import {
   BackendError,
+  type AiConfigView,
   type ApiStatus,
   type Backend,
   type BackendEvent,
   type CheckResult,
+  type ConsistencyIssue,
   type EnvInput,
   type EnvView,
+  type FingerprintConfig,
+  type FingerprintTemplate,
   type Group,
   type KernelStatus,
+  type OsProfile,
   type Overview,
   type Proxy,
   type ProxyError,
@@ -61,6 +66,7 @@ interface Live {
   proxyId: string | null;
   proxyVersion: number | null;
   proxyError: ProxyError | null;
+  fingerprintJson: string;
 }
 
 interface Slot {
@@ -107,6 +113,121 @@ function fakeExit(proxy: Pick<Proxy, "host" | "port">): { ip: string; country: s
 
 const newToken = () => (crypto.randomUUID() + crypto.randomUUID()).replaceAll("-", "");
 
+const MEMORY_TEMPLATES: FingerprintTemplate[] = [
+  {
+    id: "win11-rtx3060",
+    label: "Windows 11 · RTX 3060 (1920×1080)",
+    os: "windows11",
+    config: {
+      enabled: true,
+      os: "windows11",
+      seed: 100001,
+      user_agent:
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+      platform: "Win32",
+      vendor: "Google Inc.",
+      languages: ["en-US", "en"],
+      timezone: "America/New_York",
+      follow_proxy_geo: true,
+      screen_width: 1920,
+      screen_height: 1080,
+      device_pixel_ratio: 1,
+      hardware_concurrency: 12,
+      device_memory: 8,
+      webgl_vendor: "Google Inc. (NVIDIA)",
+      webgl_renderer:
+        "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      canvas_noise: true,
+      audio_noise: true,
+      webrtc_mode: "proxy_only",
+      fonts: ["Arial", "Calibri", "Segoe UI", "Microsoft YaHei", "Consolas"],
+    },
+  },
+  {
+    id: "macos-m2",
+    label: "macOS Apple Silicon · M2 (1512×982 Retina)",
+    os: "macos_arm",
+    config: {
+      enabled: true,
+      os: "macos_arm",
+      seed: 100004,
+      user_agent:
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+      platform: "MacIntel",
+      vendor: "Google Inc.",
+      languages: ["en-US", "en"],
+      timezone: "America/Los_Angeles",
+      follow_proxy_geo: true,
+      screen_width: 1512,
+      screen_height: 982,
+      device_pixel_ratio: 2,
+      hardware_concurrency: 8,
+      device_memory: 8,
+      webgl_vendor: "Google Inc. (Apple)",
+      webgl_renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)",
+      canvas_noise: true,
+      audio_noise: true,
+      webrtc_mode: "proxy_only",
+      fonts: ["Arial", "Helvetica Neue", "Menlo", "PingFang SC", "San Francisco"],
+    },
+  },
+  {
+    id: "linux-x64-mesa",
+    label: "Linux x64 · Mesa Intel (1920×1080)",
+    os: "linux_x64",
+    config: {
+      enabled: true,
+      os: "linux_x64",
+      seed: 100006,
+      user_agent:
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+      platform: "Linux x86_64",
+      vendor: "Google Inc.",
+      languages: ["en-US", "en"],
+      timezone: "Europe/Berlin",
+      follow_proxy_geo: true,
+      screen_width: 1920,
+      screen_height: 1080,
+      device_pixel_ratio: 1,
+      hardware_concurrency: 8,
+      device_memory: 8,
+      webgl_vendor: "Google Inc. (Intel)",
+      webgl_renderer: "ANGLE (Intel, Mesa Intel(R) UHD Graphics 770 (ADL-S GT1), OpenGL 4.6)",
+      canvas_noise: true,
+      audio_noise: true,
+      webrtc_mode: "proxy_only",
+      fonts: ["DejaVu Sans", "Liberation Sans", "Noto Sans", "Ubuntu"],
+    },
+  },
+];
+
+function validateMemoryFingerprint(config: FingerprintConfig): ConsistencyIssue[] {
+  const issues: ConsistencyIssue[] = [];
+  const expected: Record<OsProfile, string> = {
+    windows11: "Win32",
+    windows10: "Win32",
+    macos_arm: "MacIntel",
+    macos_intel: "MacIntel",
+    linux_x64: "Linux x86_64",
+  };
+  if (config.platform !== expected[config.os]) {
+    issues.push({
+      severity: "error",
+      field: "platform",
+      message: `系统模板与 platform 不一致：应为 ${expected[config.os]}`,
+    });
+  }
+  const lower = config.webgl_renderer.toLowerCase();
+  if ((config.os === "windows11" || config.os === "windows10") && lower.includes("apple")) {
+    issues.push({
+      severity: "error",
+      field: "webgl_renderer",
+      message: "Windows 系统不应使用 Apple WebGL 渲染器",
+    });
+  }
+  return issues;
+}
+
 export function createMemoryBackend({
   data = { environments: [], groups: [], proxies: [] },
   timeScale = 1,
@@ -133,6 +254,14 @@ export function createMemoryBackend({
 
   let kernel: KernelStatus = { state: "ready", version: VERSION, latest: null, progress: null };
   let api: ApiStatus = { enabled: false, port: 17890, error: null };
+  let aiConfig: AiConfigView = {
+    enabled: false,
+    base_url: "https://api.openai.com/v1",
+    model: "gpt-4o-mini",
+    system_prompt:
+      "你是 Bottreas 浏览器内置的 AI 助手，请使用简洁准确的中文回答用户关于当前网页的问题或协助完成网页操作。",
+    has_api_key: false,
+  };
   let token = newToken();
   let checkUrl = DEFAULT_CHECK_URL;
   let keychainDenied = false;
@@ -175,7 +304,10 @@ export function createMemoryBackend({
       state: stateOf(env.id),
       proxy_error: live?.proxyError ?? null,
       restart_required:
-        live !== null && (live.proxyId !== env.proxy_id || live.proxyVersion !== version),
+        live !== null &&
+        (live.proxyId !== env.proxy_id ||
+          live.proxyVersion !== version ||
+          live.fingerprintJson !== JSON.stringify(env.fingerprint ?? null)),
     });
   }
 
@@ -192,6 +324,7 @@ export function createMemoryBackend({
       proxy_id: input.proxy_id,
       start_url: input.start_url,
       tags: [...new Set(input.tags.map((tag) => tag.trim()).filter(Boolean))].sort(),
+      fingerprint: input.fingerprint ?? null,
     };
   }
 
@@ -219,6 +352,7 @@ export function createMemoryBackend({
     proxyId: env.proxy_id,
     proxyVersion: env.proxy_id === null ? null : proxyOf(env.proxy_id).updated_at,
     proxyError: null,
+    fingerprintJson: JSON.stringify(env.fingerprint ?? null),
   });
 
   for (const [id, state] of Object.entries(initial.states ?? {})) {
@@ -352,6 +486,16 @@ export function createMemoryBackend({
       return structuredClone(overviews.get(id) ?? null);
     },
 
+    fingerprintTemplates: async () => structuredClone(MEMORY_TEMPLATES),
+
+    generateFingerprint: async (os, seed) => {
+      const tpl = MEMORY_TEMPLATES.find((t) => t.os === os) ?? MEMORY_TEMPLATES[0]!;
+      const nextSeed = seed ?? Math.floor(Math.random() * 900_000) + 100_000;
+      return structuredClone({ ...tpl.config, os, seed: nextSeed });
+    },
+
+    validateFingerprint: async (config) => validateMemoryFingerprint(config),
+
     groups: async () => structuredClone([...groups.values()].sort((a, b) => a.sort - b.sort)),
 
     createGroup: async (name) => {
@@ -458,6 +602,39 @@ export function createMemoryBackend({
       if (keychainDenied) throw new BackendError("secret", "无法访问系统钥匙串：用户拒绝了访问");
       token = newToken();
       return token;
+    },
+
+    aiConfig: async () => ({ ...aiConfig }),
+
+    setAiConfig: async (input) => {
+      if (!isHttpUrl(input.base_url.trim())) {
+        throw new BackendError("invalid", "AI 接口地址只支持 http 和 https");
+      }
+      if (!input.model.trim()) throw new BackendError("invalid", "模型名称不能为空");
+      if (input.api_key !== undefined && input.api_key !== null && keychainDenied) {
+        throw new BackendError("secret", "无法访问系统钥匙串：用户拒绝了访问");
+      }
+      const hasKey =
+        input.api_key === undefined || input.api_key === null
+          ? aiConfig.has_api_key
+          : input.api_key.trim().length > 0;
+      aiConfig = {
+        enabled: input.enabled,
+        base_url: input.base_url.trim().replace(/\/+$/, ""),
+        model: input.model.trim(),
+        system_prompt: input.system_prompt.trim(),
+        has_api_key: hasKey,
+      };
+      return { ...aiConfig };
+    },
+
+    testAiConfig: async (input) => {
+      if (!isHttpUrl(input.base_url.trim())) {
+        throw new BackendError("invalid", "AI 接口地址只支持 http 和 https");
+      }
+      if (!input.model.trim()) throw new BackendError("invalid", "模型名称不能为空");
+      await sleep(300);
+      return { ok: true, latency_ms: 300, reply: "OK" };
     },
 
     kernelStatus: async () => ({ ...kernel }),

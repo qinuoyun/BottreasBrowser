@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "Bottreas AI 侧栏",
+  "version": "1.0.0",
+  "description": "Bottreas 浏览器内置原生 AI 侧栏：支持总结当前网页、多轮问答与网页操作。",
+  "permissions": [
+    "sidePanel",
+    "tabs",
+    "activeTab",
+    "scripting"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "打开 Bottreas AI 侧栏"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  }
+}

@@ -5,6 +5,7 @@ import { checkEnvInput } from "../../platform/validate";
 import { useActions, useAppState, useBackend } from "../../state/context";
 import { Dialog, DialogForm, Field, focusField, Notice } from "../../ui/components";
 import { toast } from "../../ui/toast";
+import { FingerprintSection } from "./FingerprintSection";
 import { OverviewPanel } from "./OverviewPanel";
 import { TagInput } from "./TagInput";
 
@@ -43,6 +44,7 @@ export function EnvDialog({
     proxy_id: env?.proxy_id ?? null,
     start_url: env?.start_url ?? null,
     tags: env?.tags ?? [],
+    fingerprint: env?.fingerprint ?? null,
   }));
   const [newGroup, setNewGroup] = useState<string | null>(null);
   const [problem, setProblem] = useState<{ field: string; message: string } | null>(null);
@@ -228,6 +230,10 @@ export function EnvDialog({
             />
           )}
         </Field>
+        <FingerprintSection
+          value={input.fingerprint ?? null}
+          onChange={(fingerprint) => change({ fingerprint })}
+        />
       </DialogForm>
     </Dialog>
   );

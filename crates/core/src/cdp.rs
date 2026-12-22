@@ -134,6 +134,37 @@ impl Cdp {
         self.call_within(CALL_TIMEOUT, method, params).await
     }
 
+    /// 在指定 flatten 会话（如某个页面）里调用一个 CDP 方法。
+    pub async fn call_session(
+        &self,
+        session_id: &str,
+        method: &str,
+        params: Value,
+    ) -> Result<Value> {
+        let (sender, receiver) = oneshot::channel();
+        let id = {
+            let mut state = lock(&self.state);
+            let id = state.register(Pending::Call(sender))?;
+            let _ = self.out.send(
+                json!({"id": id, "sessionId": session_id, "method": method, "params": params})
+                    .to_string(),
+            );
+            id
+        };
+        let answer = match timeout(CALL_TIMEOUT, receiver).await {
+            Ok(Ok(answer)) => answer,
+            Ok(Err(_)) => return Err(Error::Browser("浏览器已断开".into())),
+            Err(_) => {
+                lock(&self.state).pending.remove(&id);
+                return Err(Error::Browser(format!("浏览器没有响应 {method}")));
+            }
+        };
+        match answer.get("error") {
+            Some(error) => Err(Error::Browser(format!("{method} 失败：{error}"))),
+            None => Ok(answer["result"].clone()),
+        }
+    }
+
     pub async fn call_within(&self, limit: Duration, method: &str, params: Value) -> Result<Value> {
         let (sender, receiver) = oneshot::channel();
         let id = {

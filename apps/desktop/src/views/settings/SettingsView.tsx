@@ -5,6 +5,7 @@ import { isHttpUrl } from "../../platform/validate";
 import { useBackend } from "../../state/context";
 import { Button, Field, Notice, Page } from "../../ui/components";
 import { toast } from "../../ui/toast";
+import { AiSettings } from "./AiSettings";
 import { ApiSettings } from "./ApiSettings";
 import { KernelSettings } from "./KernelSettings";
 
@@ -39,6 +40,7 @@ export function SettingsView() {
     <Page title="设置">
       {loadError ? <Notice>{loadError}</Notice> : null}
       <KernelSettings />
+      <AiSettings />
       <ApiSettings />
       {settings ? <CheckService settings={settings} onChange={setSettings} /> : null}
       <section className="card settings" aria-labelledby="settings-theme">

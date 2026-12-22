@@ -21,6 +21,7 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use uuid::Uuid;
 
+use crate::ai::ChatRequest;
 use crate::cdp::Cdp;
 use crate::check::CheckResult;
 use crate::forwarder::Forwarder;
@@ -37,6 +38,7 @@ const PROBE: &str = include_str!("probe.html");
 const READ_TIMEOUT: Duration = Duration::from_secs(90);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_REPORT: usize = 32 * 1024;
+const MAX_AI_BODY: usize = 2 * 1024 * 1024;
 
 /// 丢弃它会关闭端口。
 pub struct Home {
@@ -159,7 +161,7 @@ impl Home {
         });
         let app = Router::new()
             .fallback(serve)
-            .layer(DefaultBodyLimit::max(MAX_REPORT))
+            .layer(DefaultBodyLimit::max(MAX_AI_BODY))
             .with_state(page.clone());
         let task = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
@@ -206,6 +208,7 @@ async fn serve(
     }
     let own = format!("http://{}", page.host);
     let same_origin = header(header::ORIGIN) == Some(&own);
+    let ext_origin = header(header::ORIGIN).is_some_and(|o| o.starts_with("chrome-extension://"));
     let mut response = match (&method, rest) {
         (&Method::GET, "probe") if page.report().is_some() => document(PROBE, "'self'"),
         (&Method::POST, "report") if same_origin => {
@@ -214,7 +217,11 @@ async fn serve(
         (&Method::GET, "") => page.html(),
         (&Method::GET, "data") => page.data().map_or_else(unavailable, json_response),
         (&Method::POST, "check") if same_origin => json_response(json!(page.check().await)),
-        (&Method::POST, "check" | "report") => StatusCode::FORBIDDEN.into_response(),
+        (&Method::GET, "ai/status") if ext_origin || header(header::ORIGIN).is_none() => {
+            page.ai_status()
+        }
+        (&Method::POST, "ai/chat") if ext_origin => page.ai_chat(body).await,
+        (&Method::POST, "check" | "report" | "ai/chat") => StatusCode::FORBIDDEN.into_response(),
         _ => StatusCode::NOT_FOUND.into_response(),
     };
     let headers = response.headers_mut();
@@ -265,6 +272,9 @@ impl Page {
             Ok(body) => body,
             Err(rejection) => return rejection.into_response(),
         };
+        if body.len() > MAX_REPORT {
+            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        }
         let Ok(Report { values, done }) = serde_json::from_slice(&body) else {
             return StatusCode::BAD_REQUEST.into_response();
         };
@@ -284,6 +294,49 @@ impl Page {
 
     fn manager(&self) -> Result<Arc<Manager>> {
         self.manager.upgrade().ok_or_else(not_running)
+    }
+
+    fn ai_status(&self) -> Response {
+        let Ok(manager) = self.manager() else {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        };
+        match manager.ai_config() {
+            Ok(cfg) => json_response(json!(cfg)),
+            Err(e) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                axum::Json(json!({"code": e.code(), "message": e.to_string()})),
+            )
+                .into_response(),
+        }
+    }
+
+    async fn ai_chat(&self, body: std::result::Result<Bytes, BytesRejection>) -> Response {
+        let body = match body {
+            Ok(body) => body,
+            Err(rejection) => return rejection.into_response(),
+        };
+        let Ok(req) = serde_json::from_slice::<ChatRequest>(&body) else {
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({"code": "invalid", "message": "AI 请求体格式不正确"})),
+            )
+                .into_response();
+        };
+        let Ok(manager) = self.manager() else {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        };
+        match manager.ai_chat(&req).await {
+            Ok(reply) => json_response(json!(reply)),
+            Err(e) => {
+                let status = match e {
+                    Error::Invalid(_) => StatusCode::BAD_REQUEST,
+                    Error::Conflict(_) => StatusCode::CONFLICT,
+                    _ => StatusCode::BAD_GATEWAY,
+                };
+                (status, axum::Json(json!({"code": e.code(), "message": e.to_string()})))
+                    .into_response()
+            }
+        }
     }
 
     fn html(&self) -> Response {

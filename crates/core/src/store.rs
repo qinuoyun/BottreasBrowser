@@ -5,16 +5,20 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use uuid::Uuid;
 
+use crate::fingerprint::FingerprintConfig;
 use crate::model::{EnvFilter, EnvInput, Environment, Group, Proxy, ProxyInput, Scheme};
 use crate::overview::{Overview, Values};
 use crate::{Error, Result};
 
 /// 按顺序执行，只能在末尾追加。`user_version` 记录已执行到第几个。
-const MIGRATIONS: &[&str] =
-    &[include_str!("schema.sql"), include_str!("migrations/2-overview.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("schema.sql"),
+    include_str!("migrations/2-overview.sql"),
+    include_str!("migrations/3-fingerprint.sql"),
+];
 
 const ENV_COLUMNS: &str = "id, name, color, group_id, note, proxy_id, start_url, kernel_major, \
-                           created_at, last_started_at, deleted_at";
+                           created_at, last_started_at, deleted_at, fingerprint";
 const PROXY_COLUMNS: &str = "id, name, scheme, host, port, username, updated_at, last_check_at, \
                              last_exit_ip, last_exit_country";
 
@@ -58,11 +62,15 @@ impl Store {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         check_links(&tx, input)?;
+        let fp_json = input
+            .fingerprint
+            .as_ref()
+            .map(|fp| serde_json::to_string(fp).expect("指纹配置总能转成 JSON"));
         tx.execute(
-            "INSERT INTO environments (id, name, color, group_id, note, proxy_id, start_url, created_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO environments (id, name, color, group_id, note, proxy_id, start_url, created_at, fingerprint) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![id, input.name, input.color, input.group_id, input.note, input.proxy_id,
-                    input.start_url, now_ms()],
+                    input.start_url, now_ms(), fp_json],
         )?;
         set_tags(&tx, &id, &input.tags)?;
         tx.commit()?;
@@ -75,9 +83,13 @@ impl Store {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         check_links(&tx, input)?;
+        let fp_json = input
+            .fingerprint
+            .as_ref()
+            .map(|fp| serde_json::to_string(fp).expect("指纹配置总能转成 JSON"));
         let changed = tx.execute(
             "UPDATE environments SET name = ?2, color = ?3, group_id = ?4, note = ?5, \
-             proxy_id = ?6, start_url = ?7 WHERE id = ?1",
+             proxy_id = ?6, start_url = ?7, fingerprint = ?8 WHERE id = ?1",
             params![
                 id,
                 input.name,
@@ -85,7 +97,8 @@ impl Store {
                 input.group_id,
                 input.note,
                 input.proxy_id,
-                input.start_url
+                input.start_url,
+                fp_json
             ],
         )?;
         if changed == 0 {
@@ -323,6 +336,8 @@ fn tags_of(conn: &Connection, id: &str) -> Result<Vec<String>> {
 }
 
 fn env_from_row(r: &Row) -> rusqlite::Result<Environment> {
+    let fp_json: Option<String> = r.get(11)?;
+    let fingerprint = fp_json.and_then(|s| serde_json::from_str::<FingerprintConfig>(&s).ok());
     Ok(Environment {
         id: r.get(0)?,
         input: EnvInput {
@@ -333,6 +348,7 @@ fn env_from_row(r: &Row) -> rusqlite::Result<Environment> {
             proxy_id: r.get(5)?,
             start_url: r.get(6)?,
             tags: vec![],
+            fingerprint,
         },
         kernel_major: r.get(7)?,
         created_at: r.get(8)?,

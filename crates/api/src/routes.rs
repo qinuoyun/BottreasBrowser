@@ -2,6 +2,9 @@ use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use bottreas_core::fingerprint::{
+    self, ConsistencyIssue, FingerprintConfig, FingerprintTemplate, OsProfile,
+};
 use bottreas_core::manager::{EnvView, RunState};
 use bottreas_core::model::{EnvFilter, Proxy};
 use serde::de::DeserializeOwned;
@@ -138,4 +141,43 @@ pub async fn delete_proxy(
 
 pub async fn check_proxy(State(api): State<Api>, Path(id): Path<String>) -> Reply {
     Ok(Json(json!(api.manager.check_proxy(&id).await?)))
+}
+
+// ---- 指纹 ----
+
+pub async fn list_fingerprint_templates() -> Reply<Vec<FingerprintTemplate>> {
+    Ok(Json(fingerprint::templates()))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GenerateFingerprintBody {
+    #[serde(default = "default_os")]
+    os: OsProfile,
+    #[serde(default)]
+    seed: Option<u32>,
+}
+
+fn default_os() -> OsProfile {
+    OsProfile::Windows11
+}
+
+pub async fn generate_fingerprint(body: Bytes) -> Reply<FingerprintConfig> {
+    let req: GenerateFingerprintBody = if body.is_empty() {
+        GenerateFingerprintBody { os: OsProfile::Windows11, seed: None }
+    } else {
+        parse(&body)?
+    };
+    Ok(Json(fingerprint::generate(req.os, req.seed)))
+}
+
+#[derive(Serialize)]
+pub struct ValidationReply {
+    issues: Vec<ConsistencyIssue>,
+}
+
+pub async fn validate_fingerprint(body: Bytes) -> Reply<ValidationReply> {
+    let config: FingerprintConfig = parse(&body)?;
+    config.validate()?;
+    Ok(Json(ValidationReply { issues: config.check_consistency() }))
 }

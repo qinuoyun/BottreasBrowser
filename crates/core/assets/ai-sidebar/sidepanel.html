@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Bottreas AI 侧栏</title>
+  <link rel="stylesheet" href="sidepanel.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot"></span>
+      <div>
+        <div class="title">Bottreas AI</div>
+        <div id="envName" class="subtitle">连接主控中…</div>
+      </div>
+    </div>
+    <button id="clearBtn" class="icon-btn" type="button" title="清空对话">清空</button>
+  </header>
+
+  <section class="quick-bar">
+    <button id="summarizeBtn" class="chip" type="button">总结当前页</button>
+    <button id="extractBtn" class="chip" type="button">提取要点</button>
+    <label class="toggle">
+      <input id="includePage" type="checkbox" checked />
+      <span>携带网页内容</span>
+    </label>
+    <label class="toggle">
+      <input id="agentMode" type="checkbox" />
+      <span>网页操作模式</span>
+    </label>
+  </section>
+
+  <main id="messages" class="messages" aria-live="polite"></main>
+
+  <footer class="composer">
+    <div id="statusBar" class="status"></div>
+    <form id="chatForm" class="form">
+      <textarea
+        id="promptInput"
+        rows="2"
+        placeholder="针对当前网页提问，或开启“网页操作模式”让 AI 协助点击/输入…"
+      ></textarea>
+      <div class="actions">
+        <button id="stopBtn" class="btn secondary" type="button" hidden>停止</button>
+        <button id="sendBtn" class="btn primary" type="submit">发送</button>
+      </div>
+    </form>
+  </footer>
+  <script src="sidepanel.js"></script>
+</body>
+</html>

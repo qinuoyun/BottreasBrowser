@@ -32,7 +32,15 @@
 | `env_overview` | `id` | `Overview \| null` | `Manager::overview` | `not_found` |
 
 - `filter` 就是 `EnvFilter`，界面只传 `deleted`，其余筛选在本地完成。`EnvFilter` 的 `group_id`、`tag` 是 `Option`，缺省即可。
-- `env_update` 是整体替换，不是局部修改。`EnvInput` 有 `deny_unknown_fields`，界面只发送它的 7 个字段。
+- `env_update` 是整体替换，不是局部修改。`EnvInput` 有 `deny_unknown_fields`，界面发送约定的字段（含可选 `fingerprint`）。
+
+## 指纹
+
+| 命令 | 参数 | 返回 | 核心方法 | 可能的错误 |
+|---|---|---|---|---|
+| `fingerprint_templates` | 无 | `FingerprintTemplate[]` | `fingerprint::templates` | |
+| `fingerprint_generate` | `os`、`seed` | `FingerprintConfig` | `fingerprint::generate` | `invalid` |
+| `fingerprint_validate` | `config: FingerprintConfig` | `ConsistencyIssue[]` | `FingerprintConfig::check_consistency` | `invalid` |
 - `env_overview` 是网站在环境里读到的值，只读，每次启动时更新。从未读到过时返回 `null`。名称和写法由核心生成，界面原样显示。编辑窗口开着时，界面每次收到 `environment-changed` 都会重新读取。
 - `env_start` 在环境就绪后才返回，`env_stop` 在进程退出后才返回。界面靠这一点控制并发。
 
@@ -96,6 +104,14 @@ interface Settings { check_url: string; default_check_url: string; log_dir: stri
 | `api_configure` | `enabled`、`port` | `ApiStatus` | 按新配置启停 `bottreas_api::serve` 并保存 | `invalid`、`port_in_use`、`secret` |
 | `api_token` | 无 | `string` | 用户点“显示”或“复制”时才调用，对应 `Server::token` | `conflict`、`secret` |
 | `api_token_rotate` | 无 | `string` | `Server::rotate_token`，旧令牌立即失效 | `conflict`、`secret` |
+
+## AI 侧栏
+
+| 命令 | 参数 | 返回 | 说明 | 可能的错误 |
+|---|---|---|---|---|
+| `ai_config_get` | 无 | `AiConfigView` | 读取 OpenAI 兼容配置（不含明文 API Key） | `secret` |
+| `ai_config_set` | `input: AiConfigInput` | `AiConfigView` | 保存配置，API Key 仅写系统钥匙串 | `invalid`、`secret` |
+| `ai_config_test` | `input: AiConfigInput` | `AiTestResult` | 测试尚未保存的模型连通性 | `invalid`、`network`、`secret` |
 
 ```ts
 interface ApiStatus { enabled: boolean; port: number; error: { code: string; message: string } | null }

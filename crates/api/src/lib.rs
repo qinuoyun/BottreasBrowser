@@ -110,6 +110,9 @@ fn router(api: Api) -> Router {
         .route("/v1/proxies", get(list_proxies).post(create_proxy))
         .route("/v1/proxies/{id}", axum::routing::patch(update_proxy).delete(delete_proxy))
         .route("/v1/proxies/{id}/check", post(check_proxy))
+        .route("/v1/fingerprint/templates", get(list_fingerprint_templates))
+        .route("/v1/fingerprint/generate", post(generate_fingerprint))
+        .route("/v1/fingerprint/validate", post(validate_fingerprint))
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
         .layer(from_fn_with_state(api.clone(), guard::require_token));

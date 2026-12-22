@@ -13,8 +13,10 @@ use tokio::sync::{Notify, broadcast, oneshot, watch};
 use tokio::time::timeout;
 use uuid::Uuid;
 
+use crate::ai::{self, AiConfigInput, AiConfigView, AiTestResult, ChatReply, ChatRequest};
 use crate::cdp::Cdp;
 use crate::check::{CheckResult, DEFAULT_CHECK_URL, check};
+use crate::fingerprint::{FingerprintConfig, WebRtcMode};
 use crate::forwarder::Forwarder;
 use crate::home::{Checked, Home, Link, Reader};
 use crate::model::{EnvFilter, EnvInput, Environment, Proxy, ProxyInput};
@@ -92,6 +94,7 @@ struct Live {
     pid: u32,
     forwarder: Option<Arc<Forwarder>>,
     proxy: ProxyVersion,
+    fingerprint: Option<FingerprintConfig>,
     exited: watch::Receiver<bool>,
 }
 
@@ -167,7 +170,8 @@ impl Manager {
         Ok(EnvView {
             state: slot.map(|s| s.state).unwrap_or_default(),
             proxy_error: live.and_then(|l| l.forwarder.as_ref()).and_then(|f| f.last_error()),
-            restart_required: live.is_some_and(|l| l.proxy != current),
+            restart_required: live
+                .is_some_and(|l| l.proxy != current || l.fingerprint != env.input.fingerprint),
             env,
         })
     }
@@ -295,6 +299,29 @@ impl Manager {
         self.store.set_setting(CHECK_URL_KEY, url)
     }
 
+    // ---- AI 侧栏 ----
+
+    pub fn ai_config(&self) -> Result<AiConfigView> {
+        ai::load_config(&self.store, self.secrets.as_ref())
+    }
+
+    pub fn set_ai_config(&self, input: &AiConfigInput) -> Result<AiConfigView> {
+        ai::save_config(&self.store, self.secrets.as_ref(), input)
+    }
+
+    pub async fn test_ai_config(&self, input: &AiConfigInput) -> Result<AiTestResult> {
+        ai::test_connection(&self.store, self.secrets.as_ref(), input).await
+    }
+
+    pub async fn ai_chat(&self, req: &ChatRequest) -> Result<ChatReply> {
+        let cfg = self.ai_config()?;
+        if !cfg.enabled {
+            return Err(Error::Conflict("AI 侧栏未开启，请在主控设置中开启".into()));
+        }
+        let api_key = self.secrets.get(ai::AI_API_KEY_SECRET)?;
+        ai::complete(&cfg.base_url, &cfg.model, api_key.as_deref(), &cfg.system_prompt, req).await
+    }
+
     async fn forward_saved(&self, proxy: &Proxy) -> Result<Forwarder> {
         forward(&proxy.input, self.secrets.get(&proxy_key(&proxy.id))?).await
     }
@@ -388,6 +415,7 @@ impl Manager {
         };
 
         let proxy = env.input.proxy_id.as_deref().map(|id| self.store.proxy(id)).transpose()?;
+        let mut exit_country = proxy.as_ref().and_then(|p| p.last_exit_country.clone());
         let (forwarder, link) = match &proxy {
             Some(proxy) => {
                 let forwarder = Arc::new(self.forward_saved(proxy).await?);
@@ -398,6 +426,9 @@ impl Manager {
                         return Err(Error::Conflict("启动已取消".into()));
                     }
                 };
+                if result.country.is_some() {
+                    exit_country = result.country.clone();
+                }
                 let link = Link {
                     proxy: proxy.clone(),
                     forwarder: Arc::downgrade(&forwarder),
@@ -406,6 +437,22 @@ impl Manager {
                 (Some(forwarder), Some(link))
             }
             None => (None, None),
+        };
+
+        let active_fp = env
+            .input
+            .fingerprint
+            .as_ref()
+            .filter(|fp| fp.enabled)
+            .map(|fp| fp.resolved_for_launch(exit_country.as_deref()));
+        let fp_path = if let Some(fp) = &active_fp {
+            Some(write_fingerprint_file(&dir, fp)?)
+        } else {
+            let stale = dir.join("bottreas_fingerprint.json");
+            if stale.exists() {
+                let _ = std::fs::remove_file(stale);
+            }
+            None
         };
 
         // 首页服务还用来读取环境信息，所以不打开首页时也要启动，读完再关。
@@ -417,20 +464,35 @@ impl Manager {
             self.homes().insert(id.into(), home);
         }
         let home_url = self.homes().get(id).map(Home::url);
+        let ai_enabled = self.ai_config().is_ok_and(|c| c.enabled);
         let (first_page, keep_home) = if restore_tabs {
             forget_crash(&dir)?;
             // 恢复的标签页里，首页的旧地址已失效时，另外打开新的。
             let reopen = !kept_home && env.input.start_url.is_none();
-            (FirstPage::Restore(home_url.filter(|_| reopen)), kept_home || reopen)
+            (FirstPage::Restore(home_url.filter(|_| reopen)), kept_home || reopen || ai_enabled)
         } else if let Some(url) = &env.input.start_url {
-            (FirstPage::Url(url.clone()), false)
+            (FirstPage::Url(url.clone()), ai_enabled)
         } else {
             // 首页只是方便查看，开不了不该挡住环境。
             (home_url.map_or(FirstPage::NewTab, FirstPage::Url), true)
         };
 
+        let ai_ext_dir = if ai_enabled && let Some(bridge) = self.homes().get(id).map(Home::url) {
+            Some(ai::write_extension(&dir, &bridge, &env.input.name)?)
+        } else {
+            None
+        };
+
         let port = forwarder.as_ref().map(|f| f.port());
-        let args = arguments(&env, &dir, port, first_page, &kernel.extra_args);
+        let args = arguments(
+            &env,
+            &dir,
+            port,
+            first_page,
+            &kernel.extra_args,
+            active_fp.as_ref().zip(fp_path.as_deref()),
+            ai_ext_dir.as_deref(),
+        );
         let (mut child, cdp) = process::spawn(kernel, &dir, &args)?;
         let pid = child.id().ok_or_else(|| Error::Browser("浏览器启动后立即退出".into()))?;
         let ready = timeout(READY_TIMEOUT, async {
@@ -456,6 +518,9 @@ impl Manager {
         }
 
         let cdp = Arc::new(cdp);
+        if let Some(fp) = &active_fp {
+            apply_fingerprint_via_cdp(&cdp, fp, kernel.major).await;
+        }
         // 先当作没读到，读到了再更新。只是供查看的信息，存不了也不影响使用。
         let _ = self.store.save_overview(id, None);
         let (reader, home) = {
@@ -488,6 +553,7 @@ impl Manager {
             pid,
             forwarder,
             proxy: proxy.map(|p| (p.id, p.updated_at)),
+            fingerprint: env.input.fingerprint.clone(),
             exited,
         };
         self.slots().insert(
@@ -700,12 +766,69 @@ enum FirstPage {
     NewTab,
 }
 
+fn write_fingerprint_file(dir: &Path, fp: &FingerprintConfig) -> Result<PathBuf> {
+    let path = dir.join("bottreas_fingerprint.json");
+    let temporary = path.with_extension("json.tmp");
+    let bytes = serde_json::to_vec_pretty(fp).expect("指纹配置总能序列化为 JSON");
+    std::fs::write(&temporary, bytes)?;
+    std::fs::rename(&temporary, &path)?;
+    Ok(path)
+}
+
+/// 在内核 C++ 补丁尚未重编前，通过 CDP 辅助下发时区、语言与 UA/Client Hints 覆盖。
+/// 属于尽力而为的兼容桥接，失败不阻断环境启动。
+async fn apply_fingerprint_via_cdp(cdp: &Cdp, fp: &FingerprintConfig, kernel_major: u32) {
+    let Ok(targets) = cdp.call("Target.getTargets", json!({})).await else { return };
+    let Some(list) = targets["targetInfos"].as_array() else { return };
+    for target in list {
+        if target["type"].as_str() != Some("page") {
+            continue;
+        }
+        let Some(target_id) = target["targetId"].as_str() else { continue };
+        let Ok(attached) = cdp
+            .call("Target.attachToTarget", json!({"targetId": target_id, "flatten": true}))
+            .await
+        else {
+            continue;
+        };
+        let Some(session_id) = attached["sessionId"].as_str() else { continue };
+        let _ = cdp
+            .call_session(
+                session_id,
+                "Emulation.setTimezoneOverride",
+                json!({"timezoneId": fp.timezone}),
+            )
+            .await;
+        if let Some(lang) = fp.languages.first() {
+            let _ = cdp
+                .call_session(session_id, "Emulation.setLocaleOverride", json!({"locale": lang}))
+                .await;
+        }
+        let accept_language = fp.languages.join(",");
+        let _ = cdp
+            .call_session(
+                session_id,
+                "Emulation.setUserAgentOverride",
+                json!({
+                    "userAgent": fp.user_agent,
+                    "acceptLanguage": accept_language,
+                    "platform": fp.platform,
+                    "userAgentMetadata": fp.client_hints_metadata(kernel_major),
+                }),
+            )
+            .await;
+        let _ = cdp.call("Target.detachFromTarget", json!({"sessionId": session_id})).await;
+    }
+}
+
 fn arguments(
     env: &Environment,
     dir: &Path,
     proxy_port: Option<u16>,
     first_page: FirstPage,
     extra: &[String],
+    fingerprint: Option<(&FingerprintConfig, &Path)>,
+    extension_dir: Option<&Path>,
 ) -> Vec<OsString> {
     let mut data_dir = OsString::from("--user-data-dir=");
     data_dir.push(dir);
@@ -717,11 +840,32 @@ fn arguments(
         format!("--bottreas-env-name={}", env.input.name).into(),
         format!("--bottreas-env-color={}", env.input.color).into(),
     ];
+    let mut disable_webrtc = false;
+    if let Some((fp, fp_path)) = fingerprint {
+        let mut fp_arg = OsString::from("--bottreas-fingerprint=");
+        fp_arg.push(fp_path);
+        args.push(fp_arg);
+        if let Some(lang) = fp.languages.first() {
+            args.push(format!("--lang={lang}").into());
+        }
+        args.push(format!("--window-size={},{}", fp.screen_width, fp.screen_height).into());
+        if fp.webrtc_mode == WebRtcMode::Disabled {
+            disable_webrtc = true;
+        }
+    }
     if let Some(port) = proxy_port {
         args.push(format!("--proxy-server=socks5://127.0.0.1:{port}").into());
+        disable_webrtc = true;
+        args.push("--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1".into());
+    }
+    if disable_webrtc {
         // 不是 --force-webrtc-ip-handling-policy：那个在完整浏览器里不起作用，UDP 会直连。
         args.push("--webrtc-ip-handling-policy=disable_non_proxied_udp".into());
-        args.push("--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1".into());
+    }
+    if let Some(ext_dir) = extension_dir {
+        let mut ext_arg = OsString::from("--load-extension=");
+        ext_arg.push(ext_dir);
+        args.push(ext_arg);
     }
     args.extend(extra.iter().map(OsString::from));
     match first_page {
@@ -748,7 +892,7 @@ mod tests {
             last_started_at: None,
             deleted_at: None,
         };
-        arguments(&env, Path::new("/data/envs/id"), proxy_port, first_page, &[])
+        arguments(&env, Path::new("/data/envs/id"), proxy_port, first_page, &[], None, None)
             .into_iter()
             .map(|a| a.into_string().unwrap())
             .collect()

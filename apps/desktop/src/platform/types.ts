@@ -11,6 +11,46 @@ export type ProxyError =
   | { kind: "connect"; detail: string }
   | { kind: "refused"; detail: string };
 
+export type OsProfile = "windows11" | "windows10" | "macos_arm" | "macos_intel" | "linux_x64";
+
+export type WebRtcMode = "proxy_only" | "disabled" | "default";
+
+export interface FingerprintConfig {
+  enabled: boolean;
+  os: OsProfile;
+  seed: number;
+  user_agent: string;
+  platform: string;
+  vendor: string;
+  languages: string[];
+  timezone: string;
+  follow_proxy_geo: boolean;
+  screen_width: number;
+  screen_height: number;
+  device_pixel_ratio: number;
+  hardware_concurrency: number;
+  device_memory: number;
+  webgl_vendor: string;
+  webgl_renderer: string;
+  canvas_noise: boolean;
+  audio_noise: boolean;
+  webrtc_mode: WebRtcMode;
+  fonts: string[];
+}
+
+export interface ConsistencyIssue {
+  severity: "error" | "warning";
+  field: string;
+  message: string;
+}
+
+export interface FingerprintTemplate {
+  id: string;
+  label: string;
+  os: OsProfile;
+  config: FingerprintConfig;
+}
+
 /** 用户能改的字段，创建和修改共用。修改时整体替换，所以每个字段都要传。 */
 export interface EnvInput {
   name: string;
@@ -22,6 +62,7 @@ export interface EnvInput {
   proxy_id: string | null;
   start_url: string | null;
   tags: string[];
+  fingerprint?: FingerprintConfig | null;
 }
 
 export interface EnvView extends EnvInput {
@@ -93,6 +134,29 @@ export interface ApiStatus {
   error: ErrorBody | null;
 }
 
+export interface AiConfigView {
+  enabled: boolean;
+  base_url: string;
+  model: string;
+  system_prompt: string;
+  has_api_key: boolean;
+}
+
+export interface AiConfigInput {
+  enabled: boolean;
+  base_url: string;
+  model: string;
+  system_prompt: string;
+  /** 只写不读。省略或 null 表示不改，空字符串表示清除。 */
+  api_key?: string | null;
+}
+
+export interface AiTestResult {
+  ok: boolean;
+  latency_ms: number;
+  reply: string;
+}
+
 export interface KernelStatus {
   state: "ready" | "missing" | "corrupt";
   version: string | null;
@@ -128,6 +192,10 @@ export interface Backend {
   /** 每次启动时更新，从未读到过时返回 null。 */
   overview(id: string): Promise<Overview | null>;
 
+  fingerprintTemplates(): Promise<FingerprintTemplate[]>;
+  generateFingerprint(os: OsProfile, seed?: number | null): Promise<FingerprintConfig>;
+  validateFingerprint(config: FingerprintConfig): Promise<ConsistencyIssue[]>;
+
   groups(): Promise<Group[]>;
   createGroup(name: string): Promise<Group>;
   deleteGroup(id: string): Promise<void>;
@@ -150,6 +218,9 @@ export interface Backend {
   configureApi(enabled: boolean, port: number): Promise<ApiStatus>;
   apiToken(): Promise<string>;
   rotateApiToken(): Promise<string>;
+  aiConfig(): Promise<AiConfigView>;
+  setAiConfig(input: AiConfigInput): Promise<AiConfigView>;
+  testAiConfig(input: AiConfigInput): Promise<AiTestResult>;
   kernelStatus(): Promise<KernelStatus>;
   checkKernelUpdate(): Promise<KernelStatus>;
   installKernel(): Promise<KernelStatus>;

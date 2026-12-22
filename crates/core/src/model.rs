@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::fingerprint::FingerprintConfig;
 use crate::{Error, Result};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -30,6 +31,8 @@ pub struct EnvInput {
     pub start_url: Option<String>,
     #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub fingerprint: Option<FingerprintConfig>,
 }
 
 fn default_color() -> String {
@@ -46,6 +49,7 @@ impl EnvInput {
             proxy_id: None,
             start_url: None,
             tags: vec![],
+            fingerprint: None,
         }
     }
 
@@ -62,6 +66,9 @@ impl EnvInput {
             && !url.starts_with("http://")
         {
             return Err(Error::Invalid("启动页只支持 http 和 https 地址".into()));
+        }
+        if let Some(fp) = &self.fingerprint {
+            fp.validate()?;
         }
         Ok(())
     }
