@@ -5,7 +5,7 @@
 影响文件:
   components/os_crypt/async/browser/freedesktop_secret_key_provider.h
   components/os_crypt/common/keychain_password_mac.mm
-验证: 能应用到 160.0.8195.20 的源码。已在 macOS arm64 和 Linux x64 上编译。
+验证: 能应用到 160.0.8195.20 和 160.0.8195.45 的源码。已在 macOS arm64 和 Linux x64 上编译。
 
 diff --git a/components/os_crypt/async/browser/freedesktop_secret_key_provider.h b/components/os_crypt/async/browser/freedesktop_secret_key_provider.h
 index a23313650224..ddec9c71cad8 100644

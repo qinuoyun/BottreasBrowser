@@ -2,7 +2,7 @@
 目的: 后台定时请求，第一阶段不需要。证书错误页仍可依据构建时间判断系统时钟不准。
 影响文件:
   components/network_time/network_time_tracker.cc
-验证: 能应用到 160.0.8195.20 的源码。已在 macOS arm64 和 Linux x64 上编译。
+验证: 能应用到 160.0.8195.20 和 160.0.8195.45 的源码。已在 macOS arm64 和 Linux x64 上编译。
 
 diff --git a/components/network_time/network_time_tracker.cc b/components/network_time/network_time_tracker.cc
 index 845c3dbadde8..1ca0787cfb8c 100644

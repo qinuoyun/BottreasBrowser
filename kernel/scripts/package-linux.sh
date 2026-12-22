@@ -23,9 +23,16 @@ trap 'rm -rf "$WORK"' EXIT
 tar -C "$WORK" -xzf "$INPUT"
 
 # 在没有编译环境的机器上运行一次，能发现缺少的文件和系统库。--version 不会启动沙箱和界面。
-found="$("$WORK/bottreas-kernel/chrome" --version)" || { echo "::error::内核不能运行" >&2; exit 1; }
-echo "$found"
-[[ " $found " == *" $VERSION "* ]] || { echo "::error::内核版本不是 $VERSION" >&2; exit 1; }
+# 在别的系统上组装时 Linux 程序运行不了（退出码 126），跳过。
+rc=0
+found="$("$WORK/bottreas-kernel/chrome" --version 2> "$WORK/run.err")" || rc=$?
+if (( rc == 126 )) && [[ "$(uname -s)" != Linux ]]; then
+  echo "::warning::不在 Linux 上，没有试运行内核"
+else
+  (( rc == 0 )) || { cat "$WORK/run.err" >&2; echo "::error::内核不能运行" >&2; exit 1; }
+  echo "$found"
+  [[ " $found " == *" $VERSION "* ]] || { echo "::error::内核版本不是 $VERSION" >&2; exit 1; }
+fi
 
 mkdir -p "$OUTPUT"
 OUTPUT="$(cd "$OUTPUT" && pwd)"
