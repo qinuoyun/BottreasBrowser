@@ -5,10 +5,10 @@
   third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
   third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
   third_party/blink/renderer/modules/webaudio/audio_buffer.cc
-验证: 能应用到 160.0.8195.45 的源码。未编译，效果待 CI 编译后实测。
+验证: 能应用到 160.0.8195.45 的源码（已核对 String::FromUtf8、RawByteSpan 与 AsSpan）。未编译，效果待 CI 编译后实测。
 
 diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
-index 77543ff..00df129 100644
+index 77543ff..704a102 100644
 --- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
 +++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
 @@ -64,6 +64,7 @@
@@ -25,7 +25,7 @@ index 77543ff..00df129 100644
        if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
 +        if (const BottreasFingerprint* fp = GetBottreasFingerprint();
 +            fp && !fp->webgl_renderer.empty()) {
-+          return WebGLAny(script_state, String::FromUTF8(fp->webgl_renderer));
++          return WebGLAny(script_state, String::FromUtf8(fp->webgl_renderer));
 +        }
          return WebGLAny(script_state,
                          String(ContextGL()->GetString(GL_RENDERER)));
@@ -36,13 +36,13 @@ index 77543ff..00df129 100644
        if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
 +        if (const BottreasFingerprint* fp = GetBottreasFingerprint();
 +            fp && !fp->webgl_vendor.empty()) {
-+          return WebGLAny(script_state, String::FromUTF8(fp->webgl_vendor));
++          return WebGLAny(script_state, String::FromUtf8(fp->webgl_vendor));
 +        }
          return WebGLAny(script_state,
                          String(ContextGL()->GetString(GL_VENDOR)));
        }
 diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
-index c4ad3b1..bd0d8b5 100644
+index c4ad3b1..46f2467 100644
 --- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
 +++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
 @@ -47,6 +47,7 @@
@@ -53,20 +53,18 @@ index c4ad3b1..bd0d8b5 100644
  #include "components/viz/common/resources/shared_image_format_utils.h"
  #include "components/viz/common/resources/transferable_resource.h"
  #include "gpu/command_buffer/client/raster_interface.h"
-@@ -1685,6 +1686,11 @@ ImageData* BaseRenderingContext2D::getImageDataInternal(
+@@ -1685,6 +1686,9 @@ ImageData* BaseRenderingContext2D::getImageDataInternal(
        SkIRect bounds =
            snapshot->PaintImageForCurrentFrame().GetSkImageInfo().bounds();
        DCHECK(!bounds.intersect(SkIRect::MakeXYWH(sx, sy, sw, sh)));
 +    } else if (image_data->GetSkPixmap().colorType() == kRGBA_8888_SkColorType ||
 +               image_data->GetSkPixmap().colorType() == kBGRA_8888_SkColorType) {
-+      ApplyBottreasCanvasNoise(
-+          static_cast<uint8_t*>(image_data->GetSkPixmap().writable_addr()),
-+          image_data->GetSkPixmap().computeByteSize(), sw, sh);
++      ApplyBottreasCanvasNoise(image_data->RawByteSpan(), sw, sh);
      }
    }
  
 diff --git a/third_party/blink/renderer/modules/webaudio/audio_buffer.cc b/third_party/blink/renderer/modules/webaudio/audio_buffer.cc
-index 9a66186..e24e4e3 100644
+index 9a66186..88935d9 100644
 --- a/third_party/blink/renderer/modules/webaudio/audio_buffer.cc
 +++ b/third_party/blink/renderer/modules/webaudio/audio_buffer.cc
 @@ -33,6 +33,7 @@
@@ -83,8 +81,8 @@ index 9a66186..e24e4e3 100644
  
 -  return NotShared<DOMFloat32Array>(channels_[channel_index].Get());
 +  DOMFloat32Array* channel = channels_[channel_index].Get();
-+  if (channel && channel->length() > 0 && channel->Data()) {
-+    ApplyBottreasAudioNoise(channel->Data(), channel->length(), channel_index);
++  if (channel && channel->length() > 0) {
++    ApplyBottreasAudioNoise(channel->AsSpan(), channel_index);
 +  }
 +  return NotShared<DOMFloat32Array>(channel);
  }

@@ -6,10 +6,10 @@
   third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
   third_party/blink/renderer/core/frame/navigator_device_memory.cc
   third_party/blink/renderer/core/frame/screen.cc
-验证: 能应用到 160.0.8195.45 的源码。未编译，效果待 CI 编译后实测。
+验证: 能应用到 160.0.8195.45 的源码（已核对 String::FromUtf8）。未编译，效果待 CI 编译后实测。
 
 diff --git a/third_party/blink/renderer/core/frame/navigator_id.cc b/third_party/blink/renderer/core/frame/navigator_id.cc
-index 7ff6522..d2ffe75 100644
+index 7ff6522..9fc0f83 100644
 --- a/third_party/blink/renderer/core/frame/navigator_id.cc
 +++ b/third_party/blink/renderer/core/frame/navigator_id.cc
 @@ -34,6 +34,7 @@
@@ -26,7 +26,7 @@ index 7ff6522..d2ffe75 100644
  String NavigatorID::platform() const {
 +  if (const BottreasFingerprint* fp = GetBottreasFingerprint();
 +      fp && !fp->platform.empty()) {
-+    return String::FromUTF8(fp->platform);
++    return String::FromUtf8(fp->platform);
 +  }
  #if BUILDFLAG(IS_MAC)
    // Match Safari and Mozilla on Mac x86.
@@ -37,7 +37,7 @@ index 7ff6522..d2ffe75 100644
    // https://html.spec.whatwg.org/multipage/system-state.html#dom-navigator-vendor
 +  if (const BottreasFingerprint* fp = GetBottreasFingerprint();
 +      fp && !fp->vendor.empty()) {
-+    return String::FromUTF8(fp->vendor);
++    return String::FromUtf8(fp->vendor);
 +  }
    return "Google Inc.";
  }
