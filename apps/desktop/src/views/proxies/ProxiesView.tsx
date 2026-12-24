@@ -1,9 +1,14 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { countryName, proxyAddress, timeAgo } from "../../lib/format";
-import type { Proxy } from "../../platform/types";
+import {
+  toBackendError,
+  type Proxy,
+  type ProxySubscription,
+  type Scheme,
+} from "../../platform/types";
 import { useActions, useAppState, useBackend } from "../../state/context";
 import type { ProxyCheck } from "../../state/store";
-import { Badge, Button, ConfirmDialog, IconButton, Page, SelectAll } from "../../ui/components";
+import { Badge, Button, ConfirmDialog, Field, IconButton, Page, SelectAll } from "../../ui/components";
 import { Icon } from "../../ui/icons";
 import { Pager, usePager } from "../../ui/Pager";
 import { toast } from "../../ui/toast";
@@ -26,6 +31,57 @@ export function ProxiesView() {
   const [text, setText] = useState("");
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
   const [open, setOpen] = useState<Open>(null);
+  const [subs, setSubs] = useState<ProxySubscription[]>([]);
+  const [subName, setSubName] = useState("");
+  const [subUrl, setSubUrl] = useState("");
+  const [subScheme, setSubScheme] = useState<Scheme>("http");
+
+  async function loadSubs() {
+    try {
+      setSubs(await backend.listProxySubscriptions());
+    } catch {
+      // ignore
+    }
+  }
+
+  useEffect(() => {
+    let active = true;
+    backend.listProxySubscriptions().then(
+      (list) => {
+        if (active) setSubs(list);
+      },
+      () => {},
+    );
+    return () => {
+      active = false;
+    };
+  }, [backend]);
+
+  async function addSub() {
+    try {
+      await backend.createProxySubscription({
+        name: subName.trim(),
+        url: subUrl.trim(),
+        default_scheme: subScheme,
+      });
+      setSubName("");
+      setSubUrl("");
+      await loadSubs();
+      toast("已添加代理商提取链接");
+    } catch (reason) {
+      toast(toBackendError(reason).message, { tone: "error" });
+    }
+  }
+
+  async function pullSub(id: string) {
+    try {
+      const res = await backend.pullProxySubscription(id);
+      await Promise.all([loadSubs(), refresh()]);
+      toast(`已拉取入池 ${res.imported} 个新代理（去重跳过 ${res.skipped} 个）`);
+    } catch (reason) {
+      toast(toBackendError(reason).message, { tone: "error" });
+    }
+  }
 
   const visible = proxies.filter((proxy) =>
     [proxy.name, proxy.host, proxy.last_exit_ip ?? "", countryName(proxy.last_exit_country)]
@@ -152,6 +208,72 @@ export function ProxiesView() {
           </Button>
         </section>
       ) : null}
+      <details className="card settings">
+        <summary style={{ cursor: "pointer", fontWeight: 600 }}>
+          代理商 API 提取链接入池（{subs.length}）
+        </summary>
+        <div className="field-pair">
+          <Field label="提取源名称">
+            {(control) => (
+              <input
+                {...control}
+                className="input"
+                placeholder="例如：美区静态住宅池"
+                value={subName}
+                onChange={(e) => setSubName(e.target.value)}
+              />
+            )}
+          </Field>
+          <Field label="默认协议">
+            {(control) => (
+              <select
+                {...control}
+                className="input"
+                value={subScheme}
+                onChange={(e) => setSubScheme(e.target.value as Scheme)}
+              >
+                <option value="http">HTTP</option>
+                <option value="https">HTTPS</option>
+                <option value="socks5">SOCKS5</option>
+              </select>
+            )}
+          </Field>
+        </div>
+        <div className="inline-form">
+          <Field label="代理商提取 API 链接">
+            {(control) => (
+              <input
+                {...control}
+                className="input"
+                placeholder="https://api.provider.example/get?num=10"
+                value={subUrl}
+                onChange={(e) => setSubUrl(e.target.value)}
+              />
+            )}
+          </Field>
+          <Button disabled={!subName.trim() || !subUrl.trim()} onClick={() => void addSub()}>
+            添加链接
+          </Button>
+        </div>
+        {subs.map((s) => (
+          <div key={s.id} className="settings__head">
+            <div>
+              <strong>{s.name}</strong> <Badge>{s.default_scheme.toUpperCase()}</Badge>
+              <p className="muted">
+                {s.url} {s.last_fetched_at ? `· 上次入池 ${s.last_count} 条` : ""}
+              </p>
+            </div>
+            <div className="row-actions">
+              <Button size="sm" variant="primary" onClick={() => void pullSub(s.id)}>
+                拉取入池
+              </Button>
+              <Button size="sm" onClick={() => void backend.deleteProxySubscription(s.id).then(loadSubs)}>
+                删除
+              </Button>
+            </div>
+          </div>
+        ))}
+      </details>
       {open?.type === "import" ? <ImportDialog onClose={() => setOpen(null)} /> : null}
       {open?.type === "new" || open?.type === "edit" ? (
         <ProxyDialog

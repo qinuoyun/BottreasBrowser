@@ -30,6 +30,30 @@
 | `env_restore` | `id` | `null` | `Manager::restore` | `not_found` |
 | `env_purge` | `id` | `null` | `Manager::purge` | `conflict`、`not_found`、`io` |
 | `env_overview` | `id` | `Overview \| null` | `Manager::overview` | `not_found` |
+| `env_batch_create` | `input: BatchCreateInput` | `Environment[]` | `Manager::batch_create_environments` | `invalid` |
+| `env_clone` | `id`、`name` | `Environment` | `Manager::clone_environment` | `not_found` |
+| `env_reset_fingerprint` | `id`、`os` | `Environment` | `Manager::reset_environment_fingerprint` | `conflict`、`not_found` |
+| `env_set_starred` | `id`、`starred` | `Environment` | `Manager::set_starred` | `not_found` |
+| `env_batch_proxy` | `ids`、`proxy` | `number` | `Manager::batch_set_proxy` | `not_found` |
+| `env_batch_group` | `ids`、`group` | `number` | `Manager::batch_set_group` | `not_found` |
+| `env_batch_tags` | `ids`、`tags` | `number` | `Manager::batch_add_tags` | |
+| `env_export_csv` | 无 | `string` | `Manager::export_environments_csv` | |
+| `env_import_csv` | `csv` | `CsvImportReport` | `Manager::import_environments_csv` | `invalid` |
+| `env_csv_template` | 无 | `string` | `bulk::CSV_TEMPLATE` | |
+| `env_cookies_export` | `id` | `unknown[]` | `Manager::export_cookies` | `conflict`、`browser` |
+| `env_cookies_import` | `id`、`cookies` | `number` | `Manager::import_cookies` | `conflict`、`browser` |
+| `env_broadcast_url` | `url`、`ids` | `number` | `Manager::broadcast_open_url` | `invalid` |
+| `windows_tile` | `options`、`ids` | `number` | `Manager::tile_windows` | |
+
+## 账号与 2FA 加密库
+
+| 命令 | 参数 | 返回 | 核心方法 | 可能的错误 |
+|---|---|---|---|---|
+| `account_list` | `env` | `AccountEntry[]` | `Manager::list_accounts` | `not_found` |
+| `account_create` | `env`、`input: AccountInput` | `AccountEntry` | `Manager::create_account` | `invalid`、`not_found`、`secret` |
+| `account_delete` | `id` | `null` | `Manager::delete_account` | `not_found` |
+| `account_password` | `id` | `string \| null` | `Manager::account_password` | `not_found`、`secret` |
+| `account_totp` | `id` | `TotpCode` | `Manager::account_totp` | `not_found`、`invalid`、`secret` |
 
 - `filter` 就是 `EnvFilter`，界面只传 `deleted`，其余筛选在本地完成。`EnvFilter` 的 `group_id`、`tag` 是 `Option`，缺省即可。
 - `env_update` 是整体替换，不是局部修改。`EnvInput` 有 `deny_unknown_fields`，界面发送约定的字段（含可选 `fingerprint`）。
@@ -77,7 +101,47 @@
 | `proxy_update` | `id`、`input: ProxyInput` | `Proxy` | `Manager::update_proxy` | `invalid`、`not_found`、`secret` |
 | `proxy_delete` | `id` | `null` | `Manager::delete_proxy` | `conflict`、`not_found`、`secret` |
 | `proxy_check` | `id` | `CheckResult` | `Manager::check_proxy` | `proxy_*`、`not_found`、`secret` |
-| `proxy_test` | `input: ProxyInput`、`id: string \| null` | `CheckResult` | 待补：核心只能检测已保存的代理 | `invalid`、`proxy_*`、`not_found`、`secret` |
+| `proxy_test` | `input: ProxyInput`、`id: string \| null` | `CheckResult` | `Manager::test_proxy` | `invalid`、`proxy_*`、`not_found`、`secret` |
+| `proxy_sub_list` | 无 | `ProxySubscription[]` | `Manager::list_proxy_subscriptions` | |
+| `proxy_sub_create` | `input: ProxySubscriptionInput` | `ProxySubscription` | `Manager::create_proxy_subscription` | `invalid` |
+| `proxy_sub_delete` | `id` | `null` | `Manager::delete_proxy_subscription` | `not_found` |
+| `proxy_sub_pull` | `id` | `SubscriptionPullResult` | `Manager::pull_proxy_subscription` | `not_found`、`invalid` |
+| `proxy_auto_assign` | `ids` | `number` | `Manager::auto_assign_proxies` | `conflict` |
+
+## 扩展与内置网页翻译
+
+| 命令 | 参数 | 返回 | 核心方法 | 可能的错误 |
+|---|---|---|---|---|
+| `ext_list` | 无 | `ExtensionItem[]` | `Manager::list_extensions` | |
+| `ext_import_local` | `path` | `ExtensionItem` | `Manager::import_extension_local` | `invalid`、`io` |
+| `ext_install_cws` | `target` | `ExtensionItem` | `Manager::install_extension_cws` | `invalid`、`network` |
+| `ext_set_default` | `id`、`enabled` | `ExtensionItem` | `Manager::set_extension_default` | `not_found` |
+| `ext_delete` | `id` | `null` | `Manager::delete_extension` | `not_found` |
+| `translator_get` | 无 | `boolean` | `Manager::translator_enabled` | |
+| `translator_set` | `enabled` | `boolean` | `Manager::set_translator_enabled` | |
+
+## RPA 自动化与跨窗口群控
+
+| 命令 | 参数 | 返回 | 核心方法 | 可能的错误 |
+|---|---|---|---|---|
+| `rpa_flow_list` | 无 | `RpaFlow[]` | `Manager::list_rpa_flows` | |
+| `rpa_flow_save` | `id`、`input: RpaFlowInput` | `RpaFlow` | `Manager::save_rpa_flow` | `invalid`、`not_found` |
+| `rpa_flow_delete` | `id` | `null` | `Manager::delete_rpa_flow` | `not_found` |
+| `rpa_flow_run` | `flow`、`env` | `RpaRunReport` | `Manager::run_rpa_flow` | `not_found`、`conflict`、`browser` |
+| `rpa_schedule_list` | 无 | `RpaSchedule[]` | `Manager::list_rpa_schedules` | |
+| `rpa_schedule_create` | `input: RpaScheduleInput` | `RpaSchedule` | `Manager::create_rpa_schedule` | `invalid` |
+| `rpa_schedule_toggle` | `id`、`enabled` | `null` | `Manager::set_rpa_schedule_enabled` | `not_found` |
+| `rpa_schedule_delete` | `id` | `null` | `Manager::delete_rpa_schedule` | `not_found` |
+| `sync_status` | 无 | `SyncStatus` | `Manager::dom_sync_status` | |
+| `sync_start` | `master`、`followers` | `SyncStatus` | `Manager::start_dom_sync` | `invalid`、`conflict` |
+| `sync_stop` | 无 | `SyncStatus` | `Manager::stop_dom_sync` | |
+
+## 本地加密备份与恢复
+
+| 命令 | 参数 | 返回 | 核心方法 | 可能的错误 |
+|---|---|---|---|---|
+| `backup_export` | `passphrase`、`path` | `BackupSummary` | `Manager::export_encrypted_backup` | `invalid`、`io` |
+| `backup_import` | `passphrase`、`path` | `BackupSummary` | `Manager::import_encrypted_backup` | `invalid`、`io` |
 
 - `proxy_test` 检测弹窗里还没保存的内容，不写数据库，也不写钥匙串。`id` 是正在编辑的代理，新建时为 `null`；`password` 省略时用这个代理已保存的密码，`""` 表示不用密码。
 - `password` 只在 `proxy_create`、`proxy_update`、`proxy_test` 的参数里出现：省略或 `null` 表示不改，`""` 表示清除。返回值里不能有这个字段，参数也不能写进日志。
@@ -88,8 +152,10 @@
 
 | 命令 | 参数 | 返回 | 说明 | 可能的错误 |
 |---|---|---|---|---|
-| `settings_get` | 无 | `Settings` | 设置 `check_url`，默认值用 `check::DEFAULT_CHECK_URL` | |
+| `settings_get` | 无 | `Settings` | 设置 `check_url`、`autostart`、`language` | |
 | `settings_set_check_url` | `url: string \| null` | `Settings` | `null` 恢复默认。只接受 http 和 https。对应 `Manager::set_check_url` | `invalid` |
+| `settings_set_autostart` | `enabled` | `Settings` | 跨平台开机自启（macOS LaunchAgent / Windows Run / Linux autostart） | `io`、`invalid` |
+| `settings_set_language` | `lang` | `Settings` | 切换 7 国界面语言（zh-CN/zh-TW/en/ja/ko/ru/vi） | `invalid` |
 | `log_open_dir` | 无 | `null` | 在访达或资源管理器中打开日志目录 | `io` |
 
 ```ts
@@ -130,7 +196,10 @@ interface ApiStatus { enabled: boolean; port: number; error: { code: string; mes
 |---|---|---|---|---|
 | `kernel_status` | 无 | `KernelStatus` | 本机状态，不联网 | |
 | `kernel_check_update` | 无 | `KernelStatus` | 读取签名清单，更新 `latest` | `network`、`kernel_corrupt` |
-| `kernel_install` | 无 | `KernelStatus` | 下载、验签、校验并安装 `latest`；缺失或损坏时重新安装。完成后才返回 | `disk_full`、`network`、`kernel_corrupt`、`conflict` |
+| `kernel_install` | 无 | `KernelStatus` | 下载、验签、校验并安装 `latest`；运行中环境存在时走冷启动无侵入切换 | `disk_full`、`network`、`kernel_corrupt`、`conflict` |
+| `kernel_configure` | `input: KernelUpdaterConfigInput` | `null` | 配置签名清单地址、Ed25519 公钥与限速 | `invalid` |
+| `kernel_rollback` | `target` | `InstalledKernel` | 一键回退到已保留的历史内核版本 | `not_found` |
+| `kernel_updater_status` | 无 | `KernelUpdateStatus` | 查看已安装版本列表、待切换版本与最新清单信息 | `invalid`、`network` |
 
 ```ts
 interface KernelStatus {

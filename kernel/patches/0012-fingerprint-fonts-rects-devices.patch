@@ -1,0 +1,384 @@
+标题: 内核级指纹：字体白名单、ClientRects、触控/电池/网络/语音/媒体设备/地理定位与隐藏 API 密钥横幅
+目的: 补齐 FontCache 字体白名单、Element/Range ClientRects 亚像素噪点、maxTouchPoints、
+  BatteryManager、NetworkInformation、speechSynthesis.getVoices、enumerateDevices、
+  Geolocation 出口坐标跟随，并隐藏自编译内核的 Google API 密钥缺失提示横幅。
+影响文件:
+  third_party/blink/renderer/platform/fonts/font_cache.cc
+  third_party/blink/renderer/core/dom/element.cc
+  third_party/blink/renderer/core/dom/range.cc
+  third_party/blink/renderer/core/events/navigator_events.cc
+  third_party/blink/renderer/modules/battery/battery_manager.cc
+  third_party/blink/renderer/modules/netinfo/network_information.cc
+  third_party/blink/renderer/modules/speech/speech_synthesis.cc
+  third_party/blink/renderer/modules/mediastream/media_devices.cc
+  third_party/blink/renderer/core/geolocation/geolocation.cc
+  chrome/browser/ui/startup/infobar_utils.cc
+验证: 已对照 Chromium 160.0.8195.45 源码核对签名并通过 verify-patches；未编译，待统一 CI 编译后三平台实测。
+
+diff --git a/chrome/browser/ui/startup/infobar_utils.cc b/chrome/browser/ui/startup/infobar_utils.cc
+index 94d977b..27ab75d 100644
+--- a/chrome/browser/ui/startup/infobar_utils.cc
++++ b/chrome/browser/ui/startup/infobar_utils.cc
+@@ -253,7 +253,8 @@ void AddInfoBarsIfNecessary(BrowserWindowInterface* browser,
+   infobars::ContentInfoBarManager* infobar_manager =
+       infobars::ContentInfoBarManager::FromWebContents(web_contents);
+ 
+-  if (!google_apis::HasAPIKeyConfigured()) {
++  // Bottreas: 自编译内核不显示「缺少 Google API 密钥」横幅。
++  if (false) {
+     if (infobars::IsInfoBarMigrated(
+             infobars::InfoBarDelegate::GOOGLE_API_KEYS_INFOBAR_DELEGATE)) {
+       if (auto* manager =
+diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
+index 3c81b37..ff6747f 100644
+--- a/third_party/blink/renderer/core/dom/element.cc
++++ b/third_party/blink/renderer/core/dom/element.cc
+@@ -25,6 +25,7 @@
+  */
+ 
+ #include "third_party/blink/renderer/core/dom/element.h"
++#include "third_party/blink/public/common/bottreas_fingerprint.h"
+ 
+ #include <algorithm>
+ #include <bitset>
+@@ -3567,6 +3568,12 @@ DOMRectList* Element::getClientRects() {
+     GetDocument().AdjustRectForScrollAndAbsoluteZoom(rect,
+                                                      *element_layout_object);
+   }
++  if (BottreasFingerprint::Get().RectsNoiseEnabled()) {
++    const uint64_t key = BottreasFingerprint::Get().RectsNoiseKey();
++    for (auto& rect : rects) {
++      BottreasNoiseRect(key, rect);
++    }
++  }
+   return MakeGarbageCollected<DOMRectList>(rects);
+ }
+ 
+@@ -3656,7 +3663,11 @@ gfx::RectF Element::GetBoundingClientRectNoLifecycleUpdate() const {
+ DOMRect* Element::GetBoundingClientRect() {
+   GetDocument().UpdateStyleAndLayoutForNode(this,
+                                             DocumentUpdateReason::kJavaScript);
+-  return DOMRect::FromRectF(GetBoundingClientRectNoLifecycleUpdate());
++  gfx::RectF rect = GetBoundingClientRectNoLifecycleUpdate();
++  if (BottreasFingerprint::Get().RectsNoiseEnabled()) {
++    BottreasNoiseRect(BottreasFingerprint::Get().RectsNoiseKey(), rect);
++  }
++  return DOMRect::FromRectF(rect);
+ }
+ 
+ DOMRect* Element::GetBoundingClientRectForBinding() {
+diff --git a/third_party/blink/renderer/core/dom/range.cc b/third_party/blink/renderer/core/dom/range.cc
+index 90e8349..858275a 100644
+--- a/third_party/blink/renderer/core/dom/range.cc
++++ b/third_party/blink/renderer/core/dom/range.cc
+@@ -24,6 +24,7 @@
+  */
+ 
+ #include "third_party/blink/renderer/core/dom/range.h"
++#include "third_party/blink/public/common/bottreas_fingerprint.h"
+ 
+ #include <limits>
+ 
+@@ -1671,6 +1672,17 @@ DOMRectList* Range::getClientRects() const {
+   Vector<gfx::QuadF> quads;
+   GetBorderAndTextQuads(quads);
+ 
++  if (BottreasFingerprint::Get().RectsNoiseEnabled()) {
++    const uint64_t key = BottreasFingerprint::Get().RectsNoiseKey();
++    Vector<gfx::RectF> rects;
++    rects.reserve(quads.size());
++    for (const auto& quad : quads) {
++      gfx::RectF rect = quad.BoundingBox();
++      BottreasNoiseRect(key, rect);
++      rects.push_back(rect);
++    }
++    return MakeGarbageCollected<DOMRectList>(rects);
++  }
+   return MakeGarbageCollected<DOMRectList>(quads);
+ }
+ 
+@@ -1678,7 +1690,11 @@ DOMRect* Range::getBoundingClientRect() const {
+   // TODO(crbug.com/1499981): This should be removed once synchronized scrolling
+   // impact is understood.
+   SyncScrollAttemptHeuristic::DidAccessScrollOffset();
+-  return DOMRect::FromRectF(BoundingRect());
++  gfx::RectF rect = BoundingRect();
++  if (BottreasFingerprint::Get().RectsNoiseEnabled()) {
++    BottreasNoiseRect(BottreasFingerprint::Get().RectsNoiseKey(), rect);
++  }
++  return DOMRect::FromRectF(rect);
+ }
+ 
+ // TODO(editing-dev): We should make
+diff --git a/third_party/blink/renderer/core/events/navigator_events.cc b/third_party/blink/renderer/core/events/navigator_events.cc
+index a575617..1147505 100644
+--- a/third_party/blink/renderer/core/events/navigator_events.cc
++++ b/third_party/blink/renderer/core/events/navigator_events.cc
+@@ -33,11 +33,16 @@
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+ #include "third_party/blink/renderer/core/frame/navigator.h"
++#include "third_party/blink/public/common/bottreas_fingerprint.h"
+ #include "third_party/blink/renderer/core/frame/settings.h"
+ 
+ namespace blink {
+ 
+ int32_t NavigatorEvents::maxTouchPoints(Navigator& navigator) {
++  if (std::optional<int> pts =
++          BottreasFingerprint::Get().GetInt("touch.maxTouchPoints")) {
++    return *pts > 0 ? *pts : 0;
++  }
+   LocalDOMWindow* window = navigator.DomWindow();
+   return window ? window->GetFrame()->GetSettings()->GetMaxTouchPoints() : 0;
+ }
+diff --git a/third_party/blink/renderer/core/geolocation/geolocation.cc b/third_party/blink/renderer/core/geolocation/geolocation.cc
+index 73e2732..615279c 100644
+--- a/third_party/blink/renderer/core/geolocation/geolocation.cc
++++ b/third_party/blink/renderer/core/geolocation/geolocation.cc
+@@ -38,6 +38,7 @@
+ #include "third_party/blink/public/platform/platform.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_accuracy_mode.h"
+ #include "third_party/blink/renderer/core/frame/deprecation/deprecation.h"
++#include "third_party/blink/public/common/bottreas_fingerprint.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/frame/navigator.h"
+ #include "third_party/blink/renderer/core/frame/performance_monitor.h"
+@@ -67,12 +68,25 @@ const char kFeaturePolicyConsoleWarning[] =
+ 
+ Geoposition* CreateGeoposition(
+     const device::mojom::blink::Geoposition& position) {
++  double fp_lat = position.latitude;
++  double fp_lon = position.longitude;
++  double fp_acc = position.accuracy;
++  {
++    const BottreasFingerprint& fp = BottreasFingerprint::Get();
++    std::optional<double> lat = fp.GetDouble("geolocation.lat");
++    std::optional<double> lon = fp.GetDouble("geolocation.lon");
++    if (lat && lon) {
++      fp_lat = *lat;
++      fp_lon = *lon;
++      fp_acc = fp.GetDouble("geolocation.accuracy").value_or(1500.0);
++    }
++  }
+   auto* coordinates = MakeGarbageCollected<GeolocationCoordinates>(
+-      position.latitude, position.longitude,
++      fp_lat, fp_lon,
+       // Lowest point on land is at approximately -400 meters.
+       position.altitude > -10000. ? std::make_optional(position.altitude)
+                                   : std::nullopt,
+-      position.accuracy,
++      fp_acc,
+       position.altitude_accuracy >= 0.
+           ? std::make_optional(position.altitude_accuracy)
+           : std::nullopt,
+diff --git a/third_party/blink/renderer/modules/battery/battery_manager.cc b/third_party/blink/renderer/modules/battery/battery_manager.cc
+index 51cdc75..9fba8e4 100644
+--- a/third_party/blink/renderer/modules/battery/battery_manager.cc
++++ b/third_party/blink/renderer/modules/battery/battery_manager.cc
+@@ -12,6 +12,8 @@
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+ #include "third_party/blink/renderer/core/frame/navigator.h"
+ #include "third_party/blink/renderer/core/frame/web_feature.h"
++#include <limits>
++#include "third_party/blink/public/common/bottreas_fingerprint.h"
+ #include "third_party/blink/renderer/modules/battery/battery_dispatcher.h"
+ 
+ namespace blink {
+@@ -80,18 +82,39 @@ ScriptPromise<BatteryManager> BatteryManager::StartRequest(
+ }
+ 
+ bool BatteryManager::charging() {
++  if (std::optional<bool> v = BottreasFingerprint::Get().GetBool("battery.charging")) {
++    return *v;
++  }
+   return battery_status_.Charging();
+ }
+ 
+ double BatteryManager::chargingTime() {
++  const BottreasFingerprint& fp = BottreasFingerprint::Get();
++  if (std::optional<bool> charging = fp.GetBool("battery.charging")) {
++    if (std::optional<double> v = fp.GetDouble("battery.chargingTime")) {
++      return *v;
++    }
++    return *charging ? 0.0 : std::numeric_limits<double>::infinity();
++  }
+   return battery_status_.charging_time().InSecondsF();
+ }
+ 
+ double BatteryManager::dischargingTime() {
++  const BottreasFingerprint& fp = BottreasFingerprint::Get();
++  if (fp.GetBool("battery.charging")) {
++    if (std::optional<double> v = fp.GetDouble("battery.dischargingTime")) {
++      return *v;
++    }
++    return std::numeric_limits<double>::infinity();
++  }
+   return battery_status_.discharging_time().InSecondsF();
+ }
+ 
+ double BatteryManager::level() {
++  if (std::optional<double> v = BottreasFingerprint::Get().GetDouble("battery.level");
++      v && *v >= 0.0 && *v <= 1.0) {
++    return *v;
++  }
+   return battery_status_.Level();
+ }
+ 
+diff --git a/third_party/blink/renderer/modules/mediastream/media_devices.cc b/third_party/blink/renderer/modules/mediastream/media_devices.cc
+index 47cca1b..b66ae8a 100644
+--- a/third_party/blink/renderer/modules/mediastream/media_devices.cc
++++ b/third_party/blink/renderer/modules/mediastream/media_devices.cc
+@@ -16,6 +16,7 @@
+ #include "build/build_config.h"
+ #include "media/base/media_permission.h"
+ #include "mojo/public/cpp/bindings/remote.h"
++#include "third_party/blink/public/common/bottreas_fingerprint.h"
+ #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/common/mediastream/media_devices.h"
+@@ -1489,6 +1490,25 @@ void MediaDevices::DevicesEnumerated(
+     }
+   }
+ 
++  {
++    const BottreasFingerprint& fp = BottreasFingerprint::Get();
++    std::optional<int> ain = fp.GetInt("mediaDevices.audioinput");
++    std::optional<int> vin = fp.GetInt("mediaDevices.videoinput");
++    std::optional<int> aout = fp.GetInt("mediaDevices.audiooutput");
++    if (ain || vin || aout) {
++      MediaDeviceInfoVector masked;
++      auto add = [&masked](int count, mojom::blink::MediaDeviceType type) {
++        for (int k = 0; k < count; ++k) {
++          masked.push_back(MakeGarbageCollected<MediaDeviceInfo>(
++              String(), String(), String(), type));
++        }
++      };
++      add(ain.value_or(0), mojom::blink::MediaDeviceType::kMediaAudioInput);
++      add(vin.value_or(0), mojom::blink::MediaDeviceType::kMediaVideoInput);
++      add(aout.value_or(0), mojom::blink::MediaDeviceType::kMediaAudioOutput);
++      media_devices = std::move(masked);
++    }
++  }
+   ReportCompletedEnumerateDevices(result_contains_nonempty_input_device_ids);
+   result_tracker->Resolve(media_devices);
+   tracer->End();
+diff --git a/third_party/blink/renderer/modules/netinfo/network_information.cc b/third_party/blink/renderer/modules/netinfo/network_information.cc
+index 81df80e..992c234 100644
+--- a/third_party/blink/renderer/modules/netinfo/network_information.cc
++++ b/third_party/blink/renderer/modules/netinfo/network_information.cc
+@@ -15,6 +15,7 @@
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+ #include "third_party/blink/renderer/core/execution_context/navigator_base.h"
+ #include "third_party/blink/renderer/core/inspector/console_message.h"
++#include "third_party/blink/public/common/bottreas_fingerprint.h"
+ #include "third_party/blink/renderer/core/probe/core_probes.h"
+ #include "third_party/blink/renderer/modules/event_target_modules.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+@@ -132,6 +133,10 @@ V8EffectiveConnectionType NetworkInformation::effectiveType() {
+ }
+ 
+ uint32_t NetworkInformation::rtt() {
++  if (std::optional<int> v = BottreasFingerprint::Get().GetInt("connection.rtt");
++      v && *v >= 0) {
++    return static_cast<uint32_t>(*v);
++  }
+   MaybeShowWebHoldbackConsoleMsg();
+   std::optional<base::TimeDelta> override_rtt =
+       GetNetworkStateNotifier().GetWebHoldbackHttpRtt();
+@@ -148,6 +153,11 @@ uint32_t NetworkInformation::rtt() {
+ }
+ 
+ double NetworkInformation::downlink() {
++  if (std::optional<double> v =
++          BottreasFingerprint::Get().GetDouble("connection.downlink");
++      v && *v >= 0.0) {
++    return *v;
++  }
+   MaybeShowWebHoldbackConsoleMsg();
+   std::optional<double> override_downlink_mbps =
+       GetNetworkStateNotifier().GetWebHoldbackDownlinkThroughputMbps();
+@@ -165,6 +175,10 @@ double NetworkInformation::downlink() {
+ }
+ 
+ bool NetworkInformation::saveData() const {
++  if (std::optional<bool> v =
++          BottreasFingerprint::Get().GetBool("connection.saveData")) {
++    return *v;
++  }
+   bool save_data =
+       IsObserving() ? save_data_ : GetNetworkStateNotifier().SaveDataEnabled();
+ 
+diff --git a/third_party/blink/renderer/modules/speech/speech_synthesis.cc b/third_party/blink/renderer/modules/speech/speech_synthesis.cc
+index 6c5b40a..2919678 100644
+--- a/third_party/blink/renderer/modules/speech/speech_synthesis.cc
++++ b/third_party/blink/renderer/modules/speech/speech_synthesis.cc
+@@ -36,6 +36,7 @@
+ #include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/frame/deprecation/deprecation.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
++#include "third_party/blink/public/common/bottreas_fingerprint.h"
+ #include "third_party/blink/renderer/core/frame/web_feature.h"
+ #include "third_party/blink/renderer/core/html/media/autoplay_policy.h"
+ #include "third_party/blink/renderer/core/timing/dom_window_performance.h"
+@@ -93,6 +94,29 @@ void SpeechSynthesis::OnSetVoiceList(
+ }
+ 
+ const HeapVector<Member<SpeechSynthesisVoice>>& SpeechSynthesis::getVoices() {
++  if (const base::ListValue* voices = BottreasFingerprint::Get().GetList("voices")) {
++    if (voice_list_.size() != voices->size()) {
++      voice_list_.clear();
++      for (const base::Value& item : *voices) {
++        const base::DictValue* d = item.GetIfDict();
++        if (!d) {
++          continue;
++        }
++        auto voice = mojom::blink::SpeechSynthesisVoice::New();
++        const std::string* uri = d->FindString("voiceURI");
++        const std::string* name = d->FindString("name");
++        const std::string* lang = d->FindString("lang");
++        voice->voice_uri = uri ? String::FromUtf8(*uri) : String();
++        voice->name = name ? String::FromUtf8(*name) : String();
++        voice->lang = lang ? String::FromUtf8(*lang) : String();
++        voice->is_local_service = d->FindBool("localService").value_or(true);
++        voice->is_default = d->FindBool("default").value_or(false);
++        voice_list_.push_back(MakeGarbageCollected<SpeechSynthesisVoice>(
++            std::move(voice)));
++      }
++    }
++    return voice_list_;
++  }
+   // Kick off initialization here to ensure voice list gets populated.
+   std::ignore = TryEnsureMojomSynthesis();
+   return voice_list_;
+diff --git a/third_party/blink/renderer/platform/fonts/font_cache.cc b/third_party/blink/renderer/platform/fonts/font_cache.cc
+index 9085577..8e73b05 100644
+--- a/third_party/blink/renderer/platform/fonts/font_cache.cc
++++ b/third_party/blink/renderer/platform/fonts/font_cache.cc
+@@ -28,6 +28,7 @@
+  */
+ 
+ #include "third_party/blink/renderer/platform/fonts/font_cache.h"
++#include "third_party/blink/public/common/bottreas_fingerprint.h"
+ 
+ #include <unicode/uscript.h>
+ 
+@@ -179,6 +180,9 @@ const SimpleFontData* FontCache::GetFontData(
+     const FontDescription& font_description,
+     const AtomicString& family,
+     AlternateFontName altername_font_name) {
++  if (!BottreasFingerprint::Get().IsFontAllowed(family.Utf8())) {
++    return nullptr;
++  }
+   if (const FontPlatformData* platform_data = GetFontPlatformData(
+           font_description,
+           FontFaceCreationParams(
+@@ -200,6 +204,9 @@ const SimpleFontData* FontCache::FontDataFromFontPlatformData(
+ bool FontCache::IsPlatformFamilyMatchAvailable(
+     const FontDescription& font_description,
+     const AtomicString& family) {
++  if (!BottreasFingerprint::Get().IsFontAllowed(family.Utf8())) {
++    return false;
++  }
+   return GetFontPlatformData(
+       font_description,
+       FontFaceCreationParams(AdjustFamilyNameToAvoidUnsupportedFonts(family)),

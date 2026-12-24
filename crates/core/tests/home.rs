@@ -33,6 +33,7 @@ fn proxy_input(port: u16) -> ProxyInput {
         port,
         username: Some("user".into()),
         password: Some("pass".into()),
+        expires_at: None,
     }
 }
 

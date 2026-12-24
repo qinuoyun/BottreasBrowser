@@ -181,3 +181,282 @@ pub async fn validate_fingerprint(body: Bytes) -> Reply<ValidationReply> {
     config.validate()?;
     Ok(Json(ValidationReply { issues: config.check_consistency() }))
 }
+
+// ---- 批量/克隆/CSV/星标/Cookie/账号 2FA/代理池/扩展/RPA/群控 ----
+
+pub async fn batch_create_environments(State(api): State<Api>, body: Bytes) -> Reply {
+    let input: bottreas_core::bulk::BatchCreateInput = parse(&body)?;
+    Ok(Json(json!(api.manager.batch_create_environments(&input)?)))
+}
+
+#[derive(Deserialize)]
+pub struct CloneBody {
+    #[serde(default)]
+    name: Option<String>,
+}
+
+pub async fn clone_environment(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Reply {
+    let req: CloneBody = if body.is_empty() { CloneBody { name: None } } else { parse(&body)? };
+    Ok(Json(json!(api.manager.clone_environment(&id, req.name.as_deref())?)))
+}
+
+#[derive(Deserialize)]
+pub struct ResetFpBody {
+    #[serde(default)]
+    os: Option<OsProfile>,
+}
+
+pub async fn reset_fingerprint(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Reply {
+    let req: ResetFpBody = if body.is_empty() { ResetFpBody { os: None } } else { parse(&body)? };
+    Ok(Json(json!(api.manager.reset_environment_fingerprint(&id, req.os)?)))
+}
+
+#[derive(Deserialize)]
+pub struct StarBody {
+    starred: bool,
+}
+
+pub async fn set_starred(State(api): State<Api>, Path(id): Path<String>, body: Bytes) -> Reply {
+    let req: StarBody = parse(&body)?;
+    Ok(Json(json!(api.manager.set_starred(&id, req.starred)?)))
+}
+
+#[derive(Deserialize)]
+pub struct BatchProxyBody {
+    env_ids: Vec<String>,
+    proxy_id: Option<String>,
+}
+
+pub async fn batch_set_proxy(State(api): State<Api>, body: Bytes) -> Reply {
+    let req: BatchProxyBody = parse(&body)?;
+    let updated = api.manager.batch_set_proxy(&req.env_ids, req.proxy_id.as_deref())?;
+    Ok(Json(json!({ "updated": updated })))
+}
+
+#[derive(Deserialize)]
+pub struct BatchGroupBody {
+    env_ids: Vec<String>,
+    group_id: Option<String>,
+}
+
+pub async fn batch_set_group(State(api): State<Api>, body: Bytes) -> Reply {
+    let req: BatchGroupBody = parse(&body)?;
+    let updated = api.manager.batch_set_group(&req.env_ids, req.group_id.as_deref())?;
+    Ok(Json(json!({ "updated": updated })))
+}
+
+#[derive(Deserialize)]
+pub struct BatchTagsBody {
+    env_ids: Vec<String>,
+    tags: Vec<String>,
+}
+
+pub async fn batch_add_tags(State(api): State<Api>, body: Bytes) -> Reply {
+    let req: BatchTagsBody = parse(&body)?;
+    let updated = api.manager.batch_add_tags(&req.env_ids, &req.tags)?;
+    Ok(Json(json!({ "updated": updated })))
+}
+
+pub async fn export_environments_csv(State(api): State<Api>) -> Reply {
+    Ok(Json(json!({ "csv": api.manager.export_environments_csv()? })))
+}
+
+#[derive(Deserialize)]
+pub struct CsvBody {
+    csv: String,
+}
+
+pub async fn import_environments_csv(State(api): State<Api>, body: Bytes) -> Reply {
+    let req: CsvBody = parse(&body)?;
+    Ok(Json(json!(api.manager.import_environments_csv(&req.csv)?)))
+}
+
+#[derive(Deserialize)]
+pub struct BroadcastUrlBody {
+    url: String,
+    #[serde(default)]
+    env_ids: Option<Vec<String>>,
+}
+
+pub async fn broadcast_open_url(State(api): State<Api>, body: Bytes) -> Reply {
+    let req: BroadcastUrlBody = parse(&body)?;
+    let opened = api.manager.broadcast_open_url(&req.url, req.env_ids.as_deref()).await?;
+    Ok(Json(json!({ "opened": opened })))
+}
+
+pub async fn export_cookies(State(api): State<Api>, Path(id): Path<String>) -> Reply {
+    Ok(Json(json!({ "cookies": api.manager.export_cookies(&id).await? })))
+}
+
+#[derive(Deserialize)]
+pub struct CookiesBody {
+    cookies: Vec<Value>,
+}
+
+pub async fn import_cookies(State(api): State<Api>, Path(id): Path<String>, body: Bytes) -> Reply {
+    let req: CookiesBody = parse(&body)?;
+    let count = api.manager.import_cookies(&id, &req.cookies).await?;
+    Ok(Json(json!({ "imported": count })))
+}
+
+pub async fn list_accounts(State(api): State<Api>, Path(id): Path<String>) -> Reply {
+    Ok(Json(json!(api.manager.list_accounts(&id)?)))
+}
+
+pub async fn create_account(State(api): State<Api>, Path(id): Path<String>, body: Bytes) -> Reply {
+    let input: bottreas_core::vault::AccountInput = parse(&body)?;
+    Ok(Json(json!(api.manager.create_account(&id, &input)?)))
+}
+
+pub async fn delete_account(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    api.manager.delete_account(&id)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn account_totp(State(api): State<Api>, Path(id): Path<String>) -> Reply {
+    Ok(Json(json!(api.manager.account_totp(&id)?)))
+}
+
+pub async fn list_proxy_subscriptions(State(api): State<Api>) -> Reply {
+    Ok(Json(json!(api.manager.list_proxy_subscriptions()?)))
+}
+
+pub async fn create_proxy_subscription(State(api): State<Api>, body: Bytes) -> Reply {
+    let input: bottreas_core::proxy_pool::ProxySubscriptionInput = parse(&body)?;
+    Ok(Json(json!(api.manager.create_proxy_subscription(&input)?)))
+}
+
+pub async fn delete_proxy_subscription(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    api.manager.delete_proxy_subscription(&id)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn pull_proxy_subscription(State(api): State<Api>, Path(id): Path<String>) -> Reply {
+    Ok(Json(json!(api.manager.pull_proxy_subscription(&id).await?)))
+}
+
+#[derive(Deserialize)]
+pub struct EnvIdsBody {
+    env_ids: Vec<String>,
+}
+
+pub async fn auto_assign_proxies(State(api): State<Api>, body: Bytes) -> Reply {
+    let req: EnvIdsBody = parse(&body)?;
+    let assigned = api.manager.auto_assign_proxies(&req.env_ids)?;
+    Ok(Json(json!({ "assigned": assigned })))
+}
+
+pub async fn list_extensions(State(api): State<Api>) -> Reply {
+    Ok(Json(json!(api.manager.list_extensions()?)))
+}
+
+#[derive(Deserialize)]
+pub struct PathBody {
+    path: String,
+}
+
+pub async fn import_extension_local(State(api): State<Api>, body: Bytes) -> Reply {
+    let req: PathBody = parse(&body)?;
+    Ok(Json(json!(api.manager.import_extension_local(std::path::Path::new(&req.path))?)))
+}
+
+#[derive(Deserialize)]
+pub struct CwsBody {
+    id_or_url: String,
+}
+
+pub async fn install_extension_cws(State(api): State<Api>, body: Bytes) -> Reply {
+    let req: CwsBody = parse(&body)?;
+    Ok(Json(json!(api.manager.install_extension_cws(&req.id_or_url).await?)))
+}
+
+pub async fn delete_extension(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    api.manager.delete_extension(&id)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn list_rpa_flows(State(api): State<Api>) -> Reply {
+    Ok(Json(json!(api.manager.list_rpa_flows()?)))
+}
+
+pub async fn create_rpa_flow(State(api): State<Api>, body: Bytes) -> Reply {
+    let input: bottreas_core::rpa::RpaFlowInput = parse(&body)?;
+    Ok(Json(json!(api.manager.save_rpa_flow(None, &input)?)))
+}
+
+pub async fn delete_rpa_flow(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    api.manager.delete_rpa_flow(&id)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn run_rpa_flow(
+    State(api): State<Api>,
+    Path((flow_id, env_id)): Path<(String, String)>,
+) -> Reply {
+    Ok(Json(json!(api.manager.run_rpa_flow(&flow_id, &env_id).await?)))
+}
+
+#[derive(Deserialize)]
+pub struct TileBody {
+    #[serde(flatten)]
+    options: bottreas_core::sync::TileOptions,
+    #[serde(default)]
+    env_ids: Option<Vec<String>>,
+}
+
+pub async fn tile_windows(State(api): State<Api>, body: Bytes) -> Reply {
+    let req: TileBody = if body.is_empty() {
+        TileBody {
+            options: bottreas_core::sync::TileOptions {
+                screen_width: 1920,
+                screen_height: 1040,
+                columns: None,
+                gap: 8,
+            },
+            env_ids: None,
+        }
+    } else {
+        parse(&body)?
+    };
+    let tiled = api.manager.tile_windows(&req.options, req.env_ids.as_deref()).await?;
+    Ok(Json(json!({ "tiled": tiled })))
+}
+
+pub async fn sync_status(State(api): State<Api>) -> Reply {
+    Ok(Json(json!(api.manager.dom_sync_status())))
+}
+
+#[derive(Deserialize)]
+pub struct SyncStartBody {
+    master_env_id: String,
+    follower_env_ids: Vec<String>,
+}
+
+pub async fn sync_start(State(api): State<Api>, body: Bytes) -> Reply {
+    let req: SyncStartBody = parse(&body)?;
+    Ok(Json(json!(api.manager.start_dom_sync(&req.master_env_id, &req.follower_env_ids).await?)))
+}
+
+pub async fn sync_stop(State(api): State<Api>) -> Reply {
+    Ok(Json(json!(api.manager.stop_dom_sync())))
+}

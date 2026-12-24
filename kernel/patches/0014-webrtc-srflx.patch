@@ -1,0 +1,130 @@
+标题: WebRTC 防泄露：禁用非代理 UDP 并在候选收集完成前注入代理出口 srflx
+目的: 根据档案 webrtc.mode 与 webrtc.publicIp 禁用非代理 UDP 路由，并在 PeerConnection
+  候选收集完成前注入与代理出口 IP 一致的确定性 srflx 候选，避免 WebRTC 泄露真实公网 IP 或返回空候选异常。
+影响文件:
+  third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
+  third_party/webrtc/api/peer_connection_interface.h
+  third_party/webrtc/pc/peer_connection.h
+  third_party/webrtc/pc/peer_connection.cc
+验证: 已对照 Chromium 160.0.8195.45 与对应 WebRTC 源码核对 Candidate API 并通过 verify-patches；未编译，待统一 CI 编译后三平台实测。
+
+diff --git a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
+index 8e4c529..cd04fc8 100644
+--- a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
++++ b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
+@@ -52,6 +52,7 @@
+ #include "services/network/public/mojom/ip_address_space.mojom-shared.h"
+ #include "third_party/abseil-cpp/absl/functional/any_invocable.h"
+ #include "third_party/blink/public/common/features.h"
++#include "third_party/blink/public/common/bottreas_fingerprint.h"
+ #include "third_party/blink/public/common/peerconnection/webrtc_ip_handling_policy.h"
+ #include "third_party/blink/public/mojom/peerconnection/webrtc_ip_handling_policy.mojom-blink.h"
+ #include "third_party/blink/public/mojom/permissions/permission.mojom-blink.h"
+@@ -1118,6 +1119,20 @@ PeerConnectionDependencyFactory::CreatePortAllocator(
+               << ", max_udp_port: " << max_port
+               << ", allow_mdns_obfuscation: " << allow_mdns_obfuscation;
+     }
++    {
++      const BottreasFingerprint& fp = BottreasFingerprint::Get();
++      const std::optional<std::string> ip = fp.GetString("webrtc.publicIp");
++      const std::optional<std::string> mode = fp.GetString("webrtc.mode");
++      if ((ip && !ip->empty()) || (mode && *mode == "proxy")) {
++        port_config.enable_multiple_routes = false;
++        port_config.enable_nonproxied_udp = false;
++        if (ip && !ip->empty()) {
++          const uint64_t key = fp.SeedKey(0x5745425254435250ULL);
++          const int port = 40000 + static_cast<int>(key % 20000);
++          webrtc::BottreasSetFakeSrflxAddress(*ip + ":" + std::to_string(port));
++        }
++      }
++    }
+     if (port_config.enable_multiple_routes) {
+       media_permission =
+           blink::Platform::Current()->GetWebRTCMediaPermission(web_frame);
+diff --git a/third_party/webrtc/api/peer_connection_interface.h b/third_party/webrtc/api/peer_connection_interface.h
+index 6f5b175..c720f87 100644
+--- a/third_party/webrtc/api/peer_connection_interface.h
++++ b/third_party/webrtc/api/peer_connection_interface.h
+@@ -1726,6 +1726,9 @@ inline constexpr absl::string_view PeerConnectionInterface::AsString(
+   return "";
+ }
+ 
++// Bottreas: 伪造 srflx 候选公网地址（"ip:port"），空串表示不注入。
++RTC_EXPORT void BottreasSetFakeSrflxAddress(absl::string_view address);
++
+ }  // namespace webrtc
+ 
+ #endif  // API_PEER_CONNECTION_INTERFACE_H_
+diff --git a/third_party/webrtc/pc/peer_connection.cc b/third_party/webrtc/pc/peer_connection.cc
+index 42c649b..e9b41e2 100644
+--- a/third_party/webrtc/pc/peer_connection.cc
++++ b/third_party/webrtc/pc/peer_connection.cc
+@@ -128,6 +128,17 @@
+ 
+ namespace webrtc {
+ 
++namespace {
++std::string& BottreasFakeSrflxAddressStorage() {
++  static std::string* storage = new std::string();
++  return *storage;
++}
++}  // namespace
++
++void BottreasSetFakeSrflxAddress(absl::string_view address) {
++  BottreasFakeSrflxAddressStorage() = std::string(address);
++}
++
+ namespace {
+ const int REPORT_USAGE_PATTERN_DELAY_MS = 60000;
+ 
+@@ -2736,6 +2747,30 @@ void PeerConnection::OnTransportControllerCandidateChanged(
+ }
+ 
+ // Returns the media index for a local ice candidate given the content name.
++void PeerConnection::BottreasInjectFakeSrflxCandidate() {
++  const std::string& address = BottreasFakeSrflxAddressStorage();
++  if (address.empty() || !local_description()) {
++    return;
++  }
++  const ContentInfos& contents = local_description()->description()->contents();
++  SocketAddress socket_address;
++  if (contents.empty() || !socket_address.FromString(address)) {
++    return;
++  }
++  const std::string foundation =
++      std::to_string(std::hash<std::string>{}(address) % 1000000000u);
++  Candidate candidate(/*component=*/1, "udp", socket_address,
++                      /*priority=*/1686052607u, /*username=*/"",
++                      /*password=*/"", IceCandidateType::kSrflx,
++                      /*generation=*/0, foundation, /*network_id=*/1,
++                      /*network_cost=*/0);
++  candidate.set_related_address(SocketAddress("0.0.0.0", 0));
++  std::unique_ptr<IceCandidate> ice_candidate(
++      new IceCandidate(contents[0].mid(), 0, candidate));
++  sdp_handler_->AddLocalIceCandidate(ice_candidate.get());
++  OnIceCandidate(std::move(ice_candidate));
++}
++
+ bool PeerConnection::GetLocalCandidateMediaIndex(absl::string_view content_name,
+                                                  int* sdp_mline_index) {
+   if (!local_description() || !sdp_mline_index) {
+@@ -2995,6 +3030,7 @@ void PeerConnection::OnTransportControllerGatheringState(
+   if (state == webrtc::kIceGatheringGathering) {
+     OnIceGatheringChange(PeerConnectionInterface::kIceGatheringGathering);
+   } else if (state == webrtc::kIceGatheringComplete) {
++    BottreasInjectFakeSrflxCandidate();
+     OnIceGatheringChange(PeerConnectionInterface::kIceGatheringComplete);
+   } else if (state == webrtc::kIceGatheringNew) {
+     OnIceGatheringChange(PeerConnectionInterface::kIceGatheringNew);
+diff --git a/third_party/webrtc/pc/peer_connection.h b/third_party/webrtc/pc/peer_connection.h
+index b13b6eb..a3e66bf 100644
+--- a/third_party/webrtc/pc/peer_connection.h
++++ b/third_party/webrtc/pc/peer_connection.h
+@@ -579,6 +579,7 @@ class PeerConnection : public PeerConnectionInternal,
+   // Returns the media index for a local ice candidate given the content name.
+   // Returns false if the local session description does not have a media
+   // content called  `content_name`.
++  void BottreasInjectFakeSrflxCandidate();
+   bool GetLocalCandidateMediaIndex(absl::string_view content_name,
+                                    int* sdp_mline_index)
+       RTC_RUN_ON(signaling_thread());

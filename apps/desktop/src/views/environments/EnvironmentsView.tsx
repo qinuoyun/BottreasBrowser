@@ -18,10 +18,11 @@ import { Icon } from "../../ui/icons";
 import { Pager, usePager } from "../../ui/Pager";
 import { toast } from "../../ui/toast";
 import { BatchPanel } from "./BatchPanel";
+import { EnvBulkDialog } from "./EnvBulkDialog";
 import { EnvDialog } from "./EnvDialog";
 import { EnvItem } from "./EnvItem";
 
-type Open = { type: "new" } | { type: "edit"; env: EnvView } | null;
+type Open = { type: "new" | "bulk" } | { type: "edit"; env: EnvView } | null;
 
 export function EnvironmentsView() {
   const backend = useBackend();
@@ -144,6 +145,7 @@ export function EnvironmentsView() {
               </Button>
             </>
           ) : null}
+          <Button onClick={() => setOpen({ type: "bulk" })}>批量与 CSV</Button>
           <Button variant="primary" onClick={() => setOpen({ type: "new" })}>
             <Icon name="plus" size={16} />
             新建环境
@@ -273,6 +275,21 @@ export function EnvironmentsView() {
               >
                 批量停止{stoppable.length ? ` ${stoppable.length} 个` : ""}
               </Button>
+              {selected.length ? (
+                <Button
+                  size="sm"
+                  onClick={() =>
+                    void backend
+                      .autoAssignProxies(selected.map((r) => r.env.id))
+                      .then((n) => {
+                        toast(`已为 ${n} 个环境自动分配代理`);
+                        return refresh();
+                      }, showError)
+                  }
+                >
+                  自动配代理
+                </Button>
+              ) : null}
               <span className="muted" aria-live="polite">
                 {selected.length ? `已选 ${selected.length} 个` : ""}
               </span>
@@ -289,6 +306,7 @@ export function EnvironmentsView() {
           </Button>
         </section>
       ) : null}
+      {open?.type === "bulk" ? <EnvBulkDialog onClose={() => setOpen(null)} /> : null}
       {open?.type === "new" || open?.type === "edit" ? (
         <EnvDialog
           env={open.type === "edit" ? open.env : null}

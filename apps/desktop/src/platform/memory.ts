@@ -1,5 +1,6 @@
 import {
   BackendError,
+  type AccountEntry,
   type AiConfigView,
   type ApiStatus,
   type Backend,
@@ -8,16 +9,22 @@ import {
   type ConsistencyIssue,
   type EnvInput,
   type EnvView,
+  type ExtensionItem,
   type FingerprintConfig,
   type FingerprintTemplate,
   type Group,
+  type InstalledKernel,
   type KernelStatus,
   type OsProfile,
   type Overview,
   type Proxy,
   type ProxyError,
   type ProxyInput,
+  type ProxySubscription,
+  type RpaFlow,
+  type RpaSchedule,
   type RunState,
+  type SyncStatus,
 } from "./types";
 import { sampleOverview, withoutSlowRows } from "./sample";
 import { checkEnvInput, checkProxyInput, isHttpUrl } from "./validate";
@@ -264,6 +271,32 @@ export function createMemoryBackend({
   };
   let token = newToken();
   let checkUrl = DEFAULT_CHECK_URL;
+  let autostart = false;
+  let language = "zh-CN";
+  let translatorOn = false;
+  let manifestUrl: string | null = null;
+  let hasPubKeys = false;
+  let syncState: SyncStatus = {
+    active: false,
+    master_env_id: null,
+    follower_env_ids: [],
+    events_replayed: 0,
+  };
+  const accounts = new Map<string, AccountEntry & { password?: string; totp?: string }>();
+  const proxySubs = new Map<string, ProxySubscription>();
+  const extensionsMap = new Map<string, ExtensionItem>();
+  const rpaFlows = new Map<string, RpaFlow>();
+  const rpaSchedules = new Map<string, RpaSchedule>();
+  const cookiesMap = new Map<string, unknown[]>();
+  const installedKernels: InstalledKernel[] = [
+    {
+      id: `${VERSION}-2`,
+      version: VERSION,
+      build: 2,
+      executable_path: "/Applications/Bottreas.app/Contents/MacOS/Bottreas",
+      active: true,
+    },
+  ];
   let keychainDenied = false;
   let portBusy = false;
   let diskFull = false;
@@ -323,6 +356,9 @@ export function createMemoryBackend({
       note: input.note,
       proxy_id: input.proxy_id,
       start_url: input.start_url,
+      extra_urls: input.extra_urls ?? [],
+      starred: input.starred ?? false,
+      extensions: input.extensions ?? [],
       tags: [...new Set(input.tags.map((tag) => tag.trim()).filter(Boolean))].sort(),
       fingerprint: input.fingerprint ?? null,
     };
@@ -340,12 +376,13 @@ export function createMemoryBackend({
     else passwords.set(id, password);
   }
 
-  const proxyFields = ({ name, scheme, host, port, username }: ProxyInput) => ({
+  const proxyFields = ({ name, scheme, host, port, username, expires_at }: ProxyInput) => ({
     name,
     scheme,
     host,
     port,
     username,
+    expires_at: expires_at ?? null,
   });
 
   const liveOf = (env: EnvRecord): Live => ({
@@ -573,6 +610,8 @@ export function createMemoryBackend({
       check_url: checkUrl,
       default_check_url: DEFAULT_CHECK_URL,
       log_dir: "~/Library/Application Support/com.bottreas.browser/logs",
+      autostart,
+      language,
     }),
 
     setCheckUrl: async (url) => {
@@ -582,6 +621,463 @@ export function createMemoryBackend({
       checkUrl = url ?? DEFAULT_CHECK_URL;
       return backend.settings();
     },
+
+    setAutostart: async (enabled) => {
+      autostart = enabled;
+      return backend.settings();
+    },
+
+    setLanguage: async (lang) => {
+      language = lang;
+      return backend.settings();
+    },
+
+    batchCreateEnvironments: async (input) => {
+      const count = Math.max(1, Math.min(200, input.count));
+      const start = input.start_index ?? 1;
+      const created: EnvView[] = [];
+      const proxyList = input.auto_assign_proxy ? [...proxies.values()] : [];
+      for (let i = 0; i < count; i++) {
+        const proxy_id = proxyList[i % proxyList.length]?.id ?? null;
+        const env = await backend.createEnvironment({
+          name: `${input.prefix}-${start + i}`,
+          color: input.color ?? "#4F7CFF",
+          group_id: input.group_id ?? null,
+          note: "",
+          proxy_id,
+          start_url: input.start_url ?? null,
+          tags: input.tags ?? [],
+          fingerprint: await backend.generateFingerprint(input.os ?? "windows11", null),
+        });
+        created.push(env);
+      }
+      return created;
+    },
+
+    cloneEnvironment: async (id, name) => {
+      const src = envOf(id);
+      return backend.createEnvironment({
+        name: name?.trim() || `${src.name} (副本)`,
+        color: src.color,
+        group_id: src.group_id,
+        note: src.note,
+        proxy_id: null,
+        start_url: src.start_url,
+        extra_urls: src.extra_urls ?? [],
+        starred: false,
+        extensions: src.extensions ?? [],
+        tags: [...src.tags],
+        fingerprint: await backend.generateFingerprint(src.fingerprint?.os ?? "windows11", null),
+      });
+    },
+
+    resetEnvironmentFingerprint: async (id, os) => {
+      requireStopped(id);
+      const src = envOf(id);
+      return backend.updateEnvironment(id, {
+        ...src,
+        fingerprint: await backend.generateFingerprint(os ?? src.fingerprint?.os ?? "windows11", null),
+      });
+    },
+
+    setStarred: async (id, starred) => {
+      const src = envOf(id);
+      const next = { ...src, starred };
+      envs.set(id, next);
+      emit({ type: "environment", id });
+      return view(next);
+    },
+
+    batchSetProxy: async (ids, proxy) => {
+      if (proxy !== null) proxyOf(proxy);
+      let n = 0;
+      for (const id of ids) {
+        const env = envs.get(id);
+        if (env) {
+          envs.set(id, { ...env, proxy_id: proxy });
+          emit({ type: "environment", id });
+          n++;
+        }
+      }
+      return n;
+    },
+
+    batchSetGroup: async (ids, group) => {
+      if (group !== null && !groups.has(group)) throw notFound("分组");
+      let n = 0;
+      for (const id of ids) {
+        const env = envs.get(id);
+        if (env) {
+          envs.set(id, { ...env, group_id: group });
+          emit({ type: "environment", id });
+          n++;
+        }
+      }
+      return n;
+    },
+
+    batchAddTags: async (ids, tags) => {
+      const clean = tags.map((t) => t.trim()).filter(Boolean);
+      let n = 0;
+      for (const id of ids) {
+        const env = envs.get(id);
+        if (env) {
+          envs.set(id, { ...env, tags: [...new Set([...env.tags, ...clean])].sort() });
+          emit({ type: "environment", id });
+          n++;
+        }
+      }
+      return n;
+    },
+
+    exportEnvironmentsCsv: async () => {
+      const lines = ["name,group,proxy,start_url,os,tags,note"];
+      for (const e of envs.values()) {
+        if (e.deleted_at !== null) continue;
+        lines.push(`${e.name},,,${e.start_url ?? ""},${e.fingerprint?.os ?? "windows11"},${e.tags.join(";")},${e.note}`);
+      }
+      return lines.join("\n") + "\n";
+    },
+
+    importEnvironmentsCsv: async (csv) => {
+      const lines = csv.split(/\r?\n/).filter((l) => l.trim());
+      const created: EnvView[] = [];
+      const errors: string[] = [];
+      for (let i = 1; i < lines.length; i++) {
+        const line = lines[i] ?? "";
+        const cols = line.split(",");
+        const name = (cols[0] ?? "").trim();
+        if (!name) {
+          errors.push(`第 ${i + 1} 行：环境名称为空`);
+          continue;
+        }
+        created.push(
+          await backend.createEnvironment({
+            name,
+            color: "#4F7CFF",
+            group_id: null,
+            note: (cols[6] ?? "").trim(),
+            proxy_id: null,
+            start_url: (cols[3] ?? "").trim() || null,
+            tags: (cols[5] ?? "")
+              .split(";")
+              .map((t) => t.trim())
+              .filter(Boolean),
+            fingerprint: await backend.generateFingerprint("windows11", null),
+          }),
+        );
+      }
+      return { created, errors };
+    },
+
+    csvTemplate: async () =>
+      "name,group,proxy,start_url,os,tags,note\n美区一号店,美区,,https://example.com,windows11,\"美区;主力\",示例备注\n",
+
+    exportCookies: async (id) => {
+      if (stateOf(id) !== "running") throw conflict("环境未在运行，请先启动环境");
+      return cookiesMap.get(id) ?? [];
+    },
+
+    importCookies: async (id, cookies) => {
+      if (stateOf(id) !== "running") throw conflict("环境未在运行，请先启动环境");
+      cookiesMap.set(id, [...cookies]);
+      return cookies.length;
+    },
+
+    broadcastOpenUrl: async (url, ids) => {
+      if (!isHttpUrl(url)) throw new BackendError("invalid", "网址必须以 http:// 或 https:// 开头");
+      const targets = [...envs.keys()].filter(
+        (id) => stateOf(id) === "running" && (!ids || ids.includes(id)),
+      );
+      return targets.length;
+    },
+
+    tileWindows: async (_options, ids) => {
+      return [...envs.keys()].filter(
+        (id) => stateOf(id) === "running" && (!ids || ids.includes(id)),
+      ).length;
+    },
+
+    listAccounts: async (envId) => {
+      envOf(envId);
+      return [...accounts.values()]
+        .filter((a) => a.environment_id === envId)
+        .map((a) => ({
+          id: a.id,
+          environment_id: a.environment_id,
+          site: a.site,
+          username: a.username,
+          note: a.note,
+          has_password: a.has_password,
+          has_totp: a.has_totp,
+          created_at: a.created_at,
+        }));
+    },
+
+    createAccount: async (envId, input) => {
+      envOf(envId);
+      if (!input.username.trim()) throw new BackendError("invalid", "账号用户名不能为空");
+      const entry: AccountEntry & { password?: string; totp?: string } = {
+        id: crypto.randomUUID(),
+        environment_id: envId,
+        site: input.site.trim(),
+        username: input.username.trim(),
+        note: input.note.trim(),
+        has_password: Boolean(input.password),
+        has_totp: Boolean(input.totp_secret?.trim()),
+        created_at: Date.now(),
+        password: input.password ?? undefined,
+        totp: input.totp_secret?.trim() || undefined,
+      };
+      accounts.set(entry.id, entry);
+      return {
+        id: entry.id,
+        environment_id: entry.environment_id,
+        site: entry.site,
+        username: entry.username,
+        note: entry.note,
+        has_password: entry.has_password,
+        has_totp: entry.has_totp,
+        created_at: entry.created_at,
+      };
+    },
+
+    deleteAccount: async (id) => {
+      if (!accounts.delete(id)) throw notFound("账号");
+    },
+
+    accountPassword: async (id) => {
+      const a = accounts.get(id);
+      if (!a) throw notFound("账号");
+      return a.password ?? null;
+    },
+
+    accountTotp: async (id) => {
+      const a = accounts.get(id);
+      if (!a || !a.totp) throw notFound("2FA 密钥");
+      const rem = 30 - (Math.floor(Date.now() / 1000) % 30);
+      return { code: String(100000 + (Math.floor(Date.now() / 30000) % 899999)), remaining_secs: rem, period: 30 };
+    },
+
+    listProxySubscriptions: async () => [...proxySubs.values()],
+
+    createProxySubscription: async (input) => {
+      if (!input.name.trim() || !isHttpUrl(input.url.trim())) {
+        throw new BackendError("invalid", "请输入有效的名称和提取链接");
+      }
+      const sub: ProxySubscription = {
+        id: crypto.randomUUID(),
+        name: input.name.trim(),
+        url: input.url.trim(),
+        default_scheme: input.default_scheme,
+        last_fetched_at: null,
+        last_count: 0,
+        created_at: Date.now(),
+      };
+      proxySubs.set(sub.id, sub);
+      return sub;
+    },
+
+    deleteProxySubscription: async (id) => {
+      if (!proxySubs.delete(id)) throw notFound("代理订阅");
+    },
+
+    pullProxySubscription: async (id) => {
+      const sub = proxySubs.get(id);
+      if (!sub) throw notFound("代理订阅");
+      sub.last_fetched_at = Date.now();
+      sub.last_count = 0;
+      return { imported: 0, skipped: 0, proxies: [] };
+    },
+
+    autoAssignProxies: async (ids) => {
+      const avail = [...proxies.values()];
+      if (!avail.length) throw conflict("代理池中没有可用的代理");
+      let n = 0;
+      ids.forEach((id, i) => {
+        const env = envs.get(id);
+        const picked = avail[i % avail.length];
+        if (env && picked) {
+          envs.set(id, { ...env, proxy_id: picked.id });
+          emit({ type: "environment", id });
+          n++;
+        }
+      });
+      return n;
+    },
+
+    listExtensions: async () => [...extensionsMap.values()],
+
+    importExtensionLocal: async (path) => {
+      if (!path.trim()) throw new BackendError("invalid", "路径不能为空");
+      const item: ExtensionItem = {
+        id: crypto.randomUUID(),
+        name: path.split(/[\\/]/).pop() || "本地扩展",
+        version: "1.0.0",
+        description: "从本地导入",
+        path,
+        enabled_by_default: true,
+        source: "folder",
+        created_at: Date.now(),
+      };
+      extensionsMap.set(item.id, item);
+      return item;
+    },
+
+    installExtensionCws: async (target) => {
+      if (!target.trim()) throw new BackendError("invalid", "请输入扩展 ID 或商店链接");
+      const item: ExtensionItem = {
+        id: crypto.randomUUID(),
+        name: `Chrome 扩展 (${target.slice(0, 8)})`,
+        version: "1.0.0",
+        description: "来自 Chrome 网上应用店",
+        path: `/extensions/${target}`,
+        enabled_by_default: true,
+        source: "cws",
+        created_at: Date.now(),
+      };
+      extensionsMap.set(item.id, item);
+      return item;
+    },
+
+    setExtensionDefault: async (id, enabled) => {
+      const ext = extensionsMap.get(id);
+      if (!ext) throw notFound("扩展");
+      const next = { ...ext, enabled_by_default: enabled };
+      extensionsMap.set(id, next);
+      return next;
+    },
+
+    deleteExtension: async (id) => {
+      if (!extensionsMap.delete(id)) throw notFound("扩展");
+    },
+
+    translatorEnabled: async () => translatorOn,
+    setTranslatorEnabled: async (enabled) => {
+      translatorOn = enabled;
+      return translatorOn;
+    },
+
+    listRpaFlows: async () => [...rpaFlows.values()],
+
+    saveRpaFlow: async (id, input) => {
+      if (!input.name.trim() || !input.steps.length) {
+        throw new BackendError("invalid", "RPA 流程名称和步骤不能为空");
+      }
+      const now = Date.now();
+      const flow: RpaFlow = {
+        id: id ?? crypto.randomUUID(),
+        name: input.name.trim(),
+        description: input.description.trim(),
+        steps: input.steps,
+        created_at: id ? (rpaFlows.get(id)?.created_at ?? now) : now,
+        updated_at: now,
+      };
+      rpaFlows.set(flow.id, flow);
+      return flow;
+    },
+
+    deleteRpaFlow: async (id) => {
+      if (!rpaFlows.delete(id)) throw notFound("RPA 流程");
+    },
+
+    runRpaFlow: async (flowId, envId) => {
+      const flow = rpaFlows.get(flowId);
+      if (!flow) throw notFound("RPA 流程");
+      if (stateOf(envId) !== "running") throw conflict("环境未在运行，请先启动环境");
+      return {
+        flow_id: flowId,
+        env_id: envId,
+        ok: true,
+        logs: flow.steps.map((s, idx) => ({
+          step_index: idx,
+          action: s.type,
+          ok: true,
+          output: "ok",
+        })),
+      };
+    },
+
+    listRpaSchedules: async () => [...rpaSchedules.values()],
+
+    createRpaSchedule: async (input) => {
+      const sched: RpaSchedule = {
+        id: crypto.randomUUID(),
+        flow_id: input.flow_id,
+        env_ids: input.env_ids,
+        interval_secs: input.interval_secs,
+        enabled: input.enabled ?? true,
+        last_run_at: null,
+        last_status: null,
+        created_at: Date.now(),
+      };
+      rpaSchedules.set(sched.id, sched);
+      return sched;
+    },
+
+    toggleRpaSchedule: async (id, enabled) => {
+      const s = rpaSchedules.get(id);
+      if (!s) throw notFound("RPA 定时任务");
+      rpaSchedules.set(id, { ...s, enabled });
+    },
+
+    deleteRpaSchedule: async (id) => {
+      if (!rpaSchedules.delete(id)) throw notFound("RPA 定时任务");
+    },
+
+    syncStatus: async () => ({ ...syncState }),
+
+    startSync: async (master, followers) => {
+      if (stateOf(master) !== "running") throw conflict("主控环境未在运行");
+      syncState = { active: true, master_env_id: master, follower_env_ids: followers, events_replayed: 0 };
+      return { ...syncState };
+    },
+
+    stopSync: async () => {
+      syncState = { active: false, master_env_id: null, follower_env_ids: [], events_replayed: 0 };
+      return { ...syncState };
+    },
+
+    exportBackup: async (passphrase) => {
+      if (passphrase.length < 6) throw new BackendError("invalid", "备份口令至少需要 6 位字符");
+      return {
+        groups: groups.size,
+        proxies: proxies.size,
+        environments: envs.size,
+        accounts: accounts.size,
+        bytes: 4096,
+      };
+    },
+
+    importBackup: async (passphrase) => {
+      if (passphrase.length < 6) throw new BackendError("invalid", "备份口令至少需要 6 位字符");
+      return { groups: 0, proxies: 0, environments: 0, accounts: 0, bytes: 4096 };
+    },
+
+    configureKernelUpdater: async (input) => {
+      if (input.manifest_url !== undefined) manifestUrl = input.manifest_url || null;
+      if (input.public_keys !== undefined) hasPubKeys = Boolean(input.public_keys?.length);
+    },
+
+    rollbackKernel: async (target) => {
+      const found = installedKernels.find((k) => k.id === target);
+      if (!found) throw notFound("已安装的内核版本");
+      installedKernels.forEach((k) => {
+        k.active = k.id === target;
+      });
+      return { ...found, active: true };
+    },
+
+    kernelUpdaterStatus: async () => ({
+      platform: "macos-arm64",
+      manifest_url: manifestUrl,
+      has_public_keys: hasPubKeys,
+      current: installedKernels.find((k) => k.active)?.id ?? null,
+      pending: null,
+      latest: null,
+      update_available: false,
+      installed: installedKernels.map((k) => ({ ...k })),
+    }),
 
     apiStatus: async () => ({ ...api }),
 

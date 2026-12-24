@@ -1,0 +1,293 @@
+标题: 网络层防探测：拦截外部网页访问本机回环端口（HTTP/重定向/WebSocket/预连接/WebRTC TCP）
+目的: 启用 --bottreas-fingerprint 时，在网络服务层拦截外部网页对 127.0.0.1/localhost/[::1]/0.0.0.0
+  的请求、重定向、WebSocket、预连接与非 UDP P2P 通道并统一返回连接拒绝，防止风控扫描本地 API 端口。
+影响文件:
+  services/network/BUILD.gn
+  services/network/bottreas_loopback_guard.h
+  services/network/url_loader.cc
+  services/network/websocket.cc
+  services/network/network_context.cc
+  services/network/p2p/socket_manager.cc
+验证: 已对照 Chromium 160.0.8195.45 services/network 源码核对签名并通过 verify-patches；未编译，待统一 CI 编译后三平台实测。
+
+diff --git a/services/network/BUILD.gn b/services/network/BUILD.gn
+index 8489783..b360915 100644
+--- a/services/network/BUILD.gn
++++ b/services/network/BUILD.gn
+@@ -249,6 +249,7 @@ component("network_service") {
+     "udp_socket.h",
+     "upload_progress_tracker.cc",
+     "upload_progress_tracker.h",
++    "bottreas_loopback_guard.h",
+     "url_loader.cc",
+     "url_loader.h",
+     "url_loader_context.h",
+diff --git a/services/network/bottreas_loopback_guard.h b/services/network/bottreas_loopback_guard.h
+new file mode 100644
+index 0000000..79ce171
+--- /dev/null
++++ b/services/network/bottreas_loopback_guard.h
+@@ -0,0 +1,121 @@
++// Copyright 2026 Bottreas Authors.
++// 阻止外部网页探测本机回环端口（127.0.0.1 / localhost / [::1] / 0.0.0.0 / *.localhost）。
++// 仅在启用 --bottreas-fingerprint 时生效；用户地址栏直接导航与本机/扩展发起的请求放行。
++
++#ifndef SERVICES_NETWORK_BOTTREAS_LOOPBACK_GUARD_H_
++#define SERVICES_NETWORK_BOTTREAS_LOOPBACK_GUARD_H_
++
++#include <optional>
++#include <string>
++#include <string_view>
++
++#include "base/command_line.h"
++#include "net/base/ip_address.h"
++#include "net/base/ip_endpoint.h"
++#include "net/base/network_anonymization_key.h"
++#include "net/base/schemeful_site.h"
++#include "services/network/public/mojom/fetch_api.mojom-shared.h"
++#include "url/gurl.h"
++#include "url/origin.h"
++
++namespace network {
++
++inline bool BottreasLoopbackGuardEnabled() {
++  static const bool enabled = []() {
++    const base::CommandLine* cmd = base::CommandLine::ForCurrentProcess();
++    return cmd && cmd->HasSwitch("bottreas-fingerprint");
++  }();
++  return enabled;
++}
++
++inline bool BottreasIsLoopbackHost(std::string_view host) {
++  if (host.empty()) {
++    return false;
++  }
++  if (host.size() >= 2 && host.front() == '[' && host.back() == ']') {
++    host = host.substr(1, host.size() - 2);
++  }
++  if (host == "localhost" || host == "localhost." ||
++      host.ends_with(".localhost") || host.ends_with(".localhost.")) {
++    return true;
++  }
++  net::IPAddress ip;
++  if (ip.AssignFromIPLiteral(host)) {
++    return ip.IsLoopback() || ip.IsZero();
++  }
++  return false;
++}
++
++inline bool BottreasIsLoopbackUrl(const GURL& url) {
++  return url.is_valid() && BottreasIsLoopbackHost(url.host());
++}
++
++inline bool BottreasIsExternalOrigin(const std::optional<url::Origin>& origin) {
++  if (!origin || origin->opaque()) {
++    return false;
++  }
++  const std::string& scheme = origin->scheme();
++  if (scheme != "http" && scheme != "https" && scheme != "ws" && scheme != "wss") {
++    return false;
++  }
++  return !BottreasIsLoopbackHost(origin->host());
++}
++
++inline bool BottreasShouldHideLoopback(
++    const GURL& target_url,
++    const std::optional<url::Origin>& initiator,
++    mojom::RequestDestination destination) {
++  if (!BottreasLoopbackGuardEnabled() || !BottreasIsLoopbackUrl(target_url)) {
++    return false;
++  }
++  // 地址栏直接输入 localhost（无发起方且为顶层文档）放行。
++  if (!initiator && destination == mojom::RequestDestination::kDocument) {
++    return false;
++  }
++  return BottreasIsExternalOrigin(initiator);
++}
++
++inline bool BottreasShouldHideLoopbackPreconnect(
++    const GURL& target_url,
++    const net::NetworkAnonymizationKey& nak) {
++  if (!BottreasLoopbackGuardEnabled() || !BottreasIsLoopbackUrl(target_url)) {
++    return false;
++  }
++  const std::optional<net::SchemefulSite>& top = nak.GetTopFrameSite();
++  if (!top) {
++    return false;
++  }
++  const GURL top_url = top->GetURL();
++  if (!top_url.SchemeIsHTTPOrHTTPS()) {
++    return false;
++  }
++  return !BottreasIsLoopbackHost(top_url.host());
++}
++
++inline bool BottreasShouldHideLoopbackP2P(
++    const net::IPEndPoint& remote_ep,
++    const std::string& remote_hostname,
++    const net::NetworkAnonymizationKey& nak) {
++  if (!BottreasLoopbackGuardEnabled()) {
++    return false;
++  }
++  const bool target_is_loopback =
++      remote_ep.address().IsLoopback() || remote_ep.address().IsZero() ||
++      BottreasIsLoopbackHost(remote_hostname);
++  if (!target_is_loopback) {
++    return false;
++  }
++  const std::optional<net::SchemefulSite>& top = nak.GetTopFrameSite();
++  if (!top) {
++    return true;
++  }
++  const GURL top_url = top->GetURL();
++  if (!top_url.SchemeIsHTTPOrHTTPS()) {
++    return false;
++  }
++  return !BottreasIsLoopbackHost(top_url.host());
++}
++
++}  // namespace network
++
++#endif  // SERVICES_NETWORK_BOTTREAS_LOOPBACK_GUARD_H_
+diff --git a/services/network/network_context.cc b/services/network/network_context.cc
+index 3912eef..f4b3e1b 100644
+--- a/services/network/network_context.cc
++++ b/services/network/network_context.cc
+@@ -216,6 +216,7 @@
+ 
+ #if BUILDFLAG(ENABLE_WEBSOCKETS)
+ #include "services/network/websocket.h"
++#include "services/network/bottreas_loopback_guard.h"
+ #include "services/network/websocket_factory.h"
+ #endif  // BUILDFLAG(ENABLE_WEBSOCKETS)
+ 
+@@ -3122,6 +3123,9 @@ void NetworkContext::PreconnectSockets(
+   if (num_streams == 0) {
+     return;
+   }
++  if (BottreasShouldHideLoopbackPreconnect(url, network_anonymization_key)) {
++    return;
++  }
+ 
+   // Preconnect is disallowed if network access is disabled for the
+   // network_restrictions_id.
+diff --git a/services/network/p2p/socket_manager.cc b/services/network/p2p/socket_manager.cc
+index ecebfc3..4c2b71e 100644
+--- a/services/network/p2p/socket_manager.cc
++++ b/services/network/p2p/socket_manager.cc
+@@ -33,6 +33,7 @@
+ #include "net/url_request/url_request_context.h"
+ #include "net/url_request/url_request_context_getter.h"
+ #include "services/network/p2p/socket.h"
++#include "services/network/bottreas_loopback_guard.h"
+ #include "services/network/proxy_resolving_client_socket_factory.h"
+ #include "services/network/public/cpp/p2p_param_traits.h"
+ #include "third_party/webrtc/media/base/rtp_utils.h"
+@@ -450,6 +451,12 @@ void P2PSocketManager::CreateSocket(
+     }
+   }
+ 
++  if (type != P2P_SOCKET_UDP &&
++      BottreasShouldHideLoopbackP2P(remote_address.ip_address,
++                                    remote_address.hostname,
++                                    network_anonymization_key_)) {
++    return;
++  }
+   if (!proxy_resolving_socket_factory_) {
+     proxy_resolving_socket_factory_ =
+         std::make_unique<ProxyResolvingClientSocketFactory>(
+diff --git a/services/network/url_loader.cc b/services/network/url_loader.cc
+index 6cf50fc..f1d18c2 100644
+--- a/services/network/url_loader.cc
++++ b/services/network/url_loader.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "services/network/url_loader.h"
++#include "services/network/bottreas_loopback_guard.h"
+ 
+ #include <algorithm>
+ #include <limits>
+@@ -489,7 +490,9 @@ URLLoader::URLLoader(
+   if (client_security_state &&
+       client_security_state->local_network_access_request_policy ==
+           mojom::LocalNetworkAccessRequestPolicy::kPermissionBlock &&
+-      url_loader_network_observer_) {
++      url_loader_network_observer_ &&
++      !BottreasShouldHideLoopback(request.url, request.request_initiator,
++                                  request.destination)) {
+     std::optional<mojom::IPAddressSpace> url_address_space =
+         GetAddressSpaceFromUrl(request.url);
+     if (url_address_space) {
+@@ -767,6 +770,14 @@ void URLLoader::OnDoneBeginningTrustTokenOperation(
+ void URLLoader::ScheduleStart() {
+   TRACE_EVENT("loading", "URLLoader::ScheduleStart",
+               net::NetLogWithSourceToFlow(url_request_->net_log()));
++  if (BottreasShouldHideLoopback(url_request_->url(), url_request_->initiator(),
++                                 request_destination_)) {
++    TaskRunner(url_request_->priority())
++        ->PostTask(FROM_HERE, base::BindOnce(&URLLoader::NotifyCompleted,
++                                             weak_ptr_factory_.GetWeakPtr(),
++                                             net::ERR_CONNECTION_REFUSED));
++    return;
++  }
+   bool defer = false;
+   if (resource_scheduler_client_) {
+     resource_scheduler_request_handle_ =
+@@ -1003,6 +1014,14 @@ void URLLoader::OnReceivedRedirect(net::URLRequest* url_request,
+   // Send the redirect response to the client, allowing them to inspect it and
+   // optionally follow the redirect.
+   *defer_redirect = true;
++  if (BottreasShouldHideLoopback(redirect_info.new_url, url_request_->initiator(),
++                                 request_destination_)) {
++    TaskRunner(url_request_->priority())
++        ->PostTask(FROM_HERE, base::BindOnce(&URLLoader::NotifyCompleted,
++                                             weak_ptr_factory_.GetWeakPtr(),
++                                             net::ERR_CONNECTION_REFUSED));
++    return;
++  }
+ 
+   mojom::URLResponseHeadPtr response = BuildResponseHead();
+   const net::HttpResponseInfo& response_info = url_request_->response_info();
+diff --git a/services/network/websocket.cc b/services/network/websocket.cc
+index ff488a4..d2b1b6c 100644
+--- a/services/network/websocket.cc
++++ b/services/network/websocket.cc
+@@ -57,6 +57,7 @@
+ #include "services/network/throttling/throttling_controller.h"
+ #include "services/network/throttling/throttling_network_interceptor.h"
+ #include "services/network/websocket_factory.h"
++#include "services/network/bottreas_loopback_guard.h"
+ #include "services/network/websocket_interceptor.h"
+ 
+ namespace network {
+@@ -646,6 +647,29 @@ WebSocket::WebSocket(
+   handshake_client_.set_disconnect_handler(base::BindOnce(
+       &WebSocket::OnConnectionError, base::Unretained(this), FROM_HERE));
+ 
++  if (BottreasShouldHideLoopback(url, origin_, mojom::RequestDestination::kEmpty)) {
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++        FROM_HERE,
++        base::BindOnce(
++            [](base::WeakPtr<WebSocket> self) {
++              if (!self) {
++                return;
++              }
++              const std::string message =
++                  "Error in connection establishment: net::ERR_CONNECTION_REFUSED";
++              if (self->handshake_client_.is_bound()) {
++                self->handshake_client_->OnFailure(
++                    message, net::ERR_CONNECTION_REFUSED, -1);
++                self->handshake_client_.reset();
++              }
++              self->client_.ResetWithReason(0, message);
++              self->Reset();
++            },
++            weak_ptr_factory_.GetWeakPtr()),
++        delay_);
++    return;
++  }
++
+   if (delay_.is_positive()) {
+     base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+         FROM_HERE,

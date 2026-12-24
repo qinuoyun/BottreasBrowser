@@ -34,6 +34,8 @@ export interface FingerprintConfig {
   webgl_renderer: string;
   canvas_noise: boolean;
   audio_noise: boolean;
+  rects_noise?: boolean;
+  webgpu_allow?: boolean;
   webrtc_mode: WebRtcMode;
   fonts: string[];
 }
@@ -61,6 +63,9 @@ export interface EnvInput {
   /** null 表示不用代理，直接使用本机网络。 */
   proxy_id: string | null;
   start_url: string | null;
+  extra_urls?: string[];
+  starred?: boolean;
+  extensions?: string[];
   tags: string[];
   fingerprint?: FingerprintConfig | null;
 }
@@ -103,6 +108,8 @@ export interface ProxyInput {
   username: string | null;
   /** 只写不读。省略或 null 表示不改，空字符串表示清除。 */
   password?: string | null;
+  /** 可选到期时间（Unix 毫秒时间戳）。 */
+  expires_at?: number | null;
 }
 
 export interface Proxy extends Omit<ProxyInput, "password"> {
@@ -125,6 +132,186 @@ export interface Settings {
   check_url: string;
   default_check_url: string;
   log_dir: string;
+  autostart?: boolean;
+  language?: string;
+}
+
+export interface BatchCreateInput {
+  prefix: string;
+  count: number;
+  start_index?: number | null;
+  group_id?: string | null;
+  color?: string | null;
+  start_url?: string | null;
+  tags?: string[];
+  os?: OsProfile | null;
+  auto_assign_proxy?: boolean;
+}
+
+export interface CsvImportReport {
+  created: EnvView[];
+  errors: string[];
+}
+
+export interface AccountEntry {
+  id: string;
+  environment_id: string;
+  site: string;
+  username: string;
+  note: string;
+  has_password: boolean;
+  has_totp: boolean;
+  created_at: number;
+}
+
+export interface AccountInput {
+  site: string;
+  username: string;
+  note: string;
+  password?: string | null;
+  totp_secret?: string | null;
+}
+
+export interface TotpCode {
+  code: string;
+  remaining_secs: number;
+  period: number;
+}
+
+export interface ProxySubscription {
+  id: string;
+  name: string;
+  url: string;
+  default_scheme: Scheme;
+  last_fetched_at: number | null;
+  last_count: number;
+  created_at: number;
+}
+
+export interface ProxySubscriptionInput {
+  name: string;
+  url: string;
+  default_scheme: Scheme;
+}
+
+export interface SubscriptionPullResult {
+  imported: number;
+  skipped: number;
+  proxies: Proxy[];
+}
+
+export interface ExtensionItem {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  path: string;
+  enabled_by_default: boolean;
+  source: string;
+  created_at: number;
+}
+
+export type RpaStep =
+  | { type: "navigate"; url: string }
+  | { type: "click"; selector: string }
+  | { type: "type"; selector: string; text: string; clear?: boolean }
+  | { type: "wait"; ms: number }
+  | { type: "scroll"; x: number; y: number }
+  | { type: "extract"; selector: string; attribute?: string | null }
+  | { type: "screenshot" };
+
+export interface RpaFlow {
+  id: string;
+  name: string;
+  description: string;
+  steps: RpaStep[];
+  created_at: number;
+  updated_at: number;
+}
+
+export interface RpaFlowInput {
+  name: string;
+  description: string;
+  steps: RpaStep[];
+}
+
+export interface RpaStepLog {
+  step_index: number;
+  action: string;
+  ok: boolean;
+  output: string | null;
+}
+
+export interface RpaRunReport {
+  flow_id: string;
+  env_id: string;
+  ok: boolean;
+  logs: RpaStepLog[];
+}
+
+export interface RpaSchedule {
+  id: string;
+  flow_id: string;
+  env_ids: string[];
+  interval_secs: number;
+  enabled: boolean;
+  last_run_at: number | null;
+  last_status: string | null;
+  created_at: number;
+}
+
+export interface RpaScheduleInput {
+  flow_id: string;
+  env_ids: string[];
+  interval_secs: number;
+  enabled?: boolean;
+}
+
+export interface TileOptions {
+  screen_width: number;
+  screen_height: number;
+  columns?: number | null;
+  gap: number;
+}
+
+export interface SyncStatus {
+  active: boolean;
+  master_env_id: string | null;
+  follower_env_ids: string[];
+  events_replayed: number;
+}
+
+export interface BackupSummary {
+  groups: number;
+  proxies: number;
+  environments: number;
+  accounts: number;
+  bytes: number;
+}
+
+export interface InstalledKernel {
+  id: string;
+  version: string;
+  build: number;
+  executable_path: string;
+  active: boolean;
+}
+
+export interface KernelUpdateStatus {
+  platform: string;
+  manifest_url: string | null;
+  has_public_keys: boolean;
+  current: string | null;
+  pending: string | null;
+  latest: { version: string; build: number; url: string; size: number; sha256: string } | null;
+  update_available: boolean;
+  installed: InstalledKernel[];
+}
+
+export interface KernelUpdaterConfigInput {
+  manifest_url?: string | null;
+  public_keys?: string[] | null;
+  rate_limit_kbps?: number | null;
 }
 
 export interface ApiStatus {
@@ -191,6 +378,26 @@ export interface Backend {
   purgeEnvironment(id: string): Promise<void>;
   /** 每次启动时更新，从未读到过时返回 null。 */
   overview(id: string): Promise<Overview | null>;
+  batchCreateEnvironments(input: BatchCreateInput): Promise<EnvView[]>;
+  cloneEnvironment(id: string, name?: string | null): Promise<EnvView>;
+  resetEnvironmentFingerprint(id: string, os?: OsProfile | null): Promise<EnvView>;
+  setStarred(id: string, starred: boolean): Promise<EnvView>;
+  batchSetProxy(ids: string[], proxy: string | null): Promise<number>;
+  batchSetGroup(ids: string[], group: string | null): Promise<number>;
+  batchAddTags(ids: string[], tags: string[]): Promise<number>;
+  exportEnvironmentsCsv(): Promise<string>;
+  importEnvironmentsCsv(csv: string): Promise<CsvImportReport>;
+  csvTemplate(): Promise<string>;
+  exportCookies(id: string): Promise<unknown[]>;
+  importCookies(id: string, cookies: unknown[]): Promise<number>;
+  broadcastOpenUrl(url: string, ids?: string[] | null): Promise<number>;
+  tileWindows(options: TileOptions, ids?: string[] | null): Promise<number>;
+
+  listAccounts(env: string): Promise<AccountEntry[]>;
+  createAccount(env: string, input: AccountInput): Promise<AccountEntry>;
+  deleteAccount(id: string): Promise<void>;
+  accountPassword(id: string): Promise<string | null>;
+  accountTotp(id: string): Promise<TotpCode>;
 
   fingerprintTemplates(): Promise<FingerprintTemplate[]>;
   generateFingerprint(os: OsProfile, seed?: number | null): Promise<FingerprintConfig>;
@@ -205,15 +412,42 @@ export interface Backend {
   updateProxy(id: string, input: ProxyInput): Promise<Proxy>;
   deleteProxy(id: string): Promise<void>;
   checkProxy(id: string): Promise<CheckResult>;
-  /**
-   * 检测还没保存的填写内容，不写入任何记录。
-   * 编辑已有代理时传 id，密码省略则用已保存的密码。
-   */
   testProxy(input: ProxyInput, id: string | null): Promise<CheckResult>;
+  listProxySubscriptions(): Promise<ProxySubscription[]>;
+  createProxySubscription(input: ProxySubscriptionInput): Promise<ProxySubscription>;
+  deleteProxySubscription(id: string): Promise<void>;
+  pullProxySubscription(id: string): Promise<SubscriptionPullResult>;
+  autoAssignProxies(ids: string[]): Promise<number>;
+
+  listExtensions(): Promise<ExtensionItem[]>;
+  importExtensionLocal(path: string): Promise<ExtensionItem>;
+  installExtensionCws(target: string): Promise<ExtensionItem>;
+  setExtensionDefault(id: string, enabled: boolean): Promise<ExtensionItem>;
+  deleteExtension(id: string): Promise<void>;
+  translatorEnabled(): Promise<boolean>;
+  setTranslatorEnabled(enabled: boolean): Promise<boolean>;
+
+  listRpaFlows(): Promise<RpaFlow[]>;
+  saveRpaFlow(id: string | null, input: RpaFlowInput): Promise<RpaFlow>;
+  deleteRpaFlow(id: string): Promise<void>;
+  runRpaFlow(flow: string, env: string): Promise<RpaRunReport>;
+  listRpaSchedules(): Promise<RpaSchedule[]>;
+  createRpaSchedule(input: RpaScheduleInput): Promise<RpaSchedule>;
+  toggleRpaSchedule(id: string, enabled: boolean): Promise<void>;
+  deleteRpaSchedule(id: string): Promise<void>;
+
+  syncStatus(): Promise<SyncStatus>;
+  startSync(master: string, followers: string[]): Promise<SyncStatus>;
+  stopSync(): Promise<SyncStatus>;
+
+  exportBackup(passphrase: string, path: string): Promise<BackupSummary>;
+  importBackup(passphrase: string, path: string): Promise<BackupSummary>;
 
   settings(): Promise<Settings>;
   /** null 恢复默认地址。 */
   setCheckUrl(url: string | null): Promise<Settings>;
+  setAutostart(enabled: boolean): Promise<Settings>;
+  setLanguage(lang: string): Promise<Settings>;
   apiStatus(): Promise<ApiStatus>;
   configureApi(enabled: boolean, port: number): Promise<ApiStatus>;
   apiToken(): Promise<string>;
@@ -224,6 +458,9 @@ export interface Backend {
   kernelStatus(): Promise<KernelStatus>;
   checkKernelUpdate(): Promise<KernelStatus>;
   installKernel(): Promise<KernelStatus>;
+  configureKernelUpdater(input: KernelUpdaterConfigInput): Promise<void>;
+  rollbackKernel(target: string): Promise<InstalledKernel>;
+  kernelUpdaterStatus(): Promise<KernelUpdateStatus>;
   openLogDir(): Promise<void>;
 
   subscribe(listener: (event: BackendEvent) => void): Promise<() => void>;

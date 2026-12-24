@@ -156,8 +156,13 @@ def update(src: Path, patches: list[Patch], tag: str) -> list[str]:
         clean = Path(tmp) / "src"
         clean.mkdir()
         for file in needed_files(patches):
+            repo_dir = src
+            git_ref = f"{tag}:{file}"
+            if file.startswith("third_party/webrtc/") and (src / "third_party/webrtc/.git").exists():
+                repo_dir = src / "third_party/webrtc"
+                git_ref = f"HEAD:{file[len('third_party/webrtc/'):]}"
             result = subprocess.run(
-                ["git", "cat-file", "blob", f"{tag}:{file}"], cwd=src, capture_output=True, env=_env(src))
+                ["git", "cat-file", "blob", git_ref], cwd=repo_dir, capture_output=True, env=_env(repo_dir))
             if result.returncode:
                 raise ValueError(f"编译树里取不到 {tag} 的 {file}：{result.stderr.decode('utf-8', 'replace').strip()}")
             (clean / file).parent.mkdir(parents=True, exist_ok=True)

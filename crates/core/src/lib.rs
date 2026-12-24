@@ -1,16 +1,25 @@
 pub mod ai;
+pub mod autostart;
+pub mod backup;
+pub mod bulk;
 pub mod cdp;
 pub mod check;
 mod error;
+pub mod extensions;
 pub mod fingerprint;
 pub mod forwarder;
 pub mod home;
+pub mod kernel_updater;
 pub mod manager;
 pub mod model;
 pub mod overview;
 pub mod process;
+pub mod proxy_pool;
+pub mod rpa;
 pub mod secrets;
 pub mod store;
+pub mod sync;
 pub mod upstream;
+pub mod vault;
 
 pub use error::{Error, ProxyError, Result};

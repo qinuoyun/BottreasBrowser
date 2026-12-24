@@ -170,6 +170,7 @@ async fn tabs_come_back_after_a_failed_reopen() {
         port: 9,
         username: None,
         password: None,
+        expires_at: None,
     };
     env.proxy_id = Some(manager.create_proxy(&dead).unwrap().id);
     manager.update_environment(&id, &env).unwrap();
@@ -236,6 +237,7 @@ async fn proxy_failure_blocks_start_and_changes_ask_for_restart() {
         port: upstream.upstream.port,
         username: Some("user".into()),
         password: Some("wrong".into()),
+        expires_at: None,
     };
     let proxy = manager.create_proxy(&input).unwrap();
     let mut env = EnvInput::named("a");
@@ -325,6 +327,7 @@ async fn stop_all_does_not_wait_for_a_silent_proxy() {
         port: silent.local_addr().unwrap().port(),
         username: None,
         password: None,
+        expires_at: None,
     };
     let mut env = EnvInput::named("a");
     env.proxy_id = Some(manager.create_proxy(&input).unwrap().id);
@@ -361,6 +364,7 @@ async fn testing_an_unsaved_proxy_leaves_no_trace() {
         port: upstream.upstream.port,
         username: Some("user".into()),
         password: Some("pass".into()),
+        expires_at: None,
     };
     assert_eq!(manager.test_proxy(&input, None).await.unwrap().ip, "203.0.113.9");
     assert!(manager.store.proxies().unwrap().is_empty());

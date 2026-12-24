@@ -1,70 +1,230 @@
-标题: 内核级指纹：WebGL 显卡元数据与 Canvas/Audio 确定性噪声
-目的: 在 Blink C++ 层按环境指纹配置输出 UNMASKED_VENDOR_WEBGL / UNMASKED_RENDERER_WEBGL，
-  并对 Canvas getImageData 与 AudioBuffer getChannelData 施加基于种子的稳定微小扰动。
+标题: 内核级指纹：Canvas 五路噪点、Audio 渲染完成加噪、WebGL 参数/扩展白名单与 WebGPU 阻断
+目的: 统一覆盖 getImageData / toDataURL / toBlob / OffscreenCanvas.convertToBlob / WebGL readPixels 五条像素读回路；
+  在 OfflineAudioContext::FireCompletionEvent 施加一次性 AudioBuffer 确定性噪点；
+  覆盖 WebGL1/2 49 项 getParameter 与扩展白名单，并默认 fail-closed 阻断 WebGPU 防止暴露真显卡。
 影响文件:
-  third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
   third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+  third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
+  third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
+  third_party/blink/renderer/modules/webaudio/audio_buffer.h
   third_party/blink/renderer/modules/webaudio/audio_buffer.cc
-验证: 能应用到 160.0.8195.45 的源码（已核对 String::FromUtf8、RawByteSpan 与 AsSpan）。未编译，效果待 CI 编译后实测。
+  third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+  third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h
+  third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+  third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+  third_party/blink/renderer/modules/webgpu/gpu.cc
+验证: 已对照 Chromium 160.0.8195.45 源码核对 SkPixmap/RawByteSpan/AsSpan 并通过 verify-patches；未编译，待统一 CI 编译后三平台实测。
 
-diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
-index 77543ff..704a102 100644
---- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
-+++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
-@@ -64,6 +64,7 @@
- #include "media/base/video_frame.h"
- #include "media/gfx/paint_canvas_video_renderer.h"
- #include "media/gfx/video_frame_shared_image_cache.h"
+diff --git a/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc b/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
+index 853f6b8..8eb194b 100644
+--- a/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
++++ b/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
+@@ -126,7 +126,12 @@
+ #include "third_party/blink/renderer/platform/graphics/paint/paint_canvas.h"
+ #include "third_party/blink/renderer/platform/graphics/paint_invalidation_reason.h"
+ #include "third_party/blink/renderer/platform/graphics/skia/skia_utils.h"
++#include "base/compiler_specific.h"
 +#include "third_party/blink/public/common/bottreas_fingerprint.h"
- #include "third_party/blink/public/common/features.h"
- #include "third_party/blink/public/common/thread_safe_browser_interface_broker_proxy.h"
- #include "third_party/blink/public/mojom/gpu/gpu.mojom-blink.h"
-@@ -4340,6 +4341,10 @@ ScriptValue WebGLRenderingContextBase::getParameter(ScriptState* script_state,
-       return ScriptValue::CreateNull(script_state->GetIsolate());
-     case WebGLDebugRendererInfo::kUnmaskedRendererWebgl:
-       if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
-+        if (const BottreasFingerprint* fp = GetBottreasFingerprint();
-+            fp && !fp->webgl_renderer.empty()) {
-+          return WebGLAny(script_state, String::FromUtf8(fp->webgl_renderer));
-+        }
-         return WebGLAny(script_state,
-                         String(ContextGL()->GetString(GL_RENDERER)));
-       }
-@@ -4349,6 +4354,10 @@ ScriptValue WebGLRenderingContextBase::getParameter(ScriptState* script_state,
-       return ScriptValue::CreateNull(script_state->GetIsolate());
-     case WebGLDebugRendererInfo::kUnmaskedVendorWebgl:
-       if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
-+        if (const BottreasFingerprint* fp = GetBottreasFingerprint();
-+            fp && !fp->webgl_vendor.empty()) {
-+          return WebGLAny(script_state, String::FromUtf8(fp->webgl_vendor));
-+        }
-         return WebGLAny(script_state,
-                         String(ContextGL()->GetString(GL_VENDOR)));
-       }
-diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
-index c4ad3b1..46f2467 100644
---- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
-+++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
-@@ -47,6 +47,7 @@
- #include "cc/paint/record_paint_canvas.h"
- #include "cc/paint/skia_paint_canvas.h"
- #include "components/viz/common/resources/shared_image_format.h"
+ #include "third_party/blink/renderer/platform/graphics/static_bitmap_image.h"
++#include "third_party/blink/renderer/platform/graphics/unaccelerated_static_bitmap_image.h"
++#include "third_party/skia/include/core/SkBitmap.h"
++#include "third_party/skia/include/core/SkImage.h"
+ #include "third_party/blink/renderer/platform/graphics/static_bitmap_image_to_video_frame_copier.h"
+ #include "third_party/blink/renderer/platform/graphics/static_bitmap_image_transform.h"
+ #include "third_party/blink/renderer/platform/graphics/web_graphics_context_3d_video_frame_pool.h"
+@@ -1465,6 +1470,52 @@ scoped_refptr<StaticBitmapImage> HTMLCanvasElement::Snapshot(
+   return image_bitmap;
+ }
+ 
++static scoped_refptr<StaticBitmapImage> BottreasNoiseExportedSnapshot(
++    scoped_refptr<StaticBitmapImage> image) {
++  const BottreasFingerprint& fp = BottreasFingerprint::Get();
++  if (!image || !fp.CanvasNoiseEnabled()) {
++    return image;
++  }
++  sk_sp<SkImage> src = image->PaintImageForCurrentFrame().GetSwSkImage();
++  if (!src) {
++    return image;
++  }
++  SkBitmap bm;
++  if (!bm.tryAllocPixels(
++          src->imageInfo()
++              .makeColorType(kRGBA_8888_SkColorType)
++              .makeAlphaType(kUnpremul_SkAlphaType),
++          /*rowBytes=*/0)) {
++    return image;
++  }
++  if (!src->readPixels(bm.pixmap(), 0, 0)) {
++    return image;
++  }
++  const uint64_t key = fp.CanvasNoiseKey();
++  for (int y = 0; y < bm.height(); ++y) {
++    uint8_t* row = static_cast<uint8_t*>(bm.getAddr(0, y));
++    if (!row) {
++      continue;
++    }
++    for (int x = 0; x < bm.width(); ++x) {
++      const size_t base_i = static_cast<size_t>(x) * 4u;
++      if (UNSAFE_TODO(row[base_i + 3]) == 0) {
++        continue;
++      }
++      for (int c = 0; c < 3; ++c) {
++        UNSAFE_TODO(row[base_i + c]) = BottreasNoisedChannel(
++            key, UNSAFE_TODO(row[base_i + c]), x, y, c);
++      }
++    }
++  }
++  bm.setImmutable();
++  sk_sp<SkImage> out = SkImages::RasterFromBitmap(bm);
++  if (!out) {
++    return image;
++  }
++  return UnacceleratedStaticBitmapImage::Create(out, image->Orientation());
++}
++
+ String HTMLCanvasElement::ToDataURLInternal(
+     const String& mime_type,
+     const double& quality,
+@@ -1477,6 +1528,7 @@ String HTMLCanvasElement::ToDataURLInternal(
+       ImageEncoderUtils::ToEncodingMimeType(mime_type);
+ 
+   scoped_refptr<StaticBitmapImage> image_bitmap = Snapshot(source_buffer);
++  image_bitmap = BottreasNoiseExportedSnapshot(std::move(image_bitmap));
+   if (image_bitmap) {
+     std::unique_ptr<ImageDataBuffer> data_buffer =
+         ImageDataBuffer::Create(image_bitmap);
+@@ -1580,6 +1632,7 @@ void HTMLCanvasElement::toBlob(V8BlobCallback* callback,
+ 
+   CanvasAsyncBlobCreator* async_creator = nullptr;
+   scoped_refptr<StaticBitmapImage> image_bitmap = Snapshot(kBackBuffer);
++  image_bitmap = BottreasNoiseExportedSnapshot(std::move(image_bitmap));
+   if (image_bitmap) {
+     auto* options = ImageEncodeOptions::Create();
+     options->setType(ImageEncoderUtils::MimeTypeName(encoding_mime_type));
+diff --git a/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc b/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
+index f92d901..1fb9caa 100644
+--- a/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
++++ b/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
+@@ -58,7 +58,11 @@
+ #include "third_party/blink/renderer/platform/graphics/image.h"
+ #include "third_party/blink/renderer/platform/graphics/static_bitmap_image.h"
+ #include "third_party/blink/renderer/platform/graphics/static_bitmap_image_transform.h"
++#include "base/compiler_specific.h"
 +#include "third_party/blink/public/common/bottreas_fingerprint.h"
- #include "components/viz/common/resources/shared_image_format_utils.h"
- #include "components/viz/common/resources/transferable_resource.h"
- #include "gpu/command_buffer/client/raster_interface.h"
-@@ -1685,6 +1686,9 @@ ImageData* BaseRenderingContext2D::getImageDataInternal(
-       SkIRect bounds =
-           snapshot->PaintImageForCurrentFrame().GetSkImageInfo().bounds();
-       DCHECK(!bounds.intersect(SkIRect::MakeXYWH(sx, sy, sw, sh)));
-+    } else if (image_data->GetSkPixmap().colorType() == kRGBA_8888_SkColorType ||
-+               image_data->GetSkPixmap().colorType() == kBGRA_8888_SkColorType) {
-+      ApplyBottreasCanvasNoise(image_data->RawByteSpan(), sw, sh);
-     }
+ #include "third_party/blink/renderer/platform/graphics/unaccelerated_static_bitmap_image.h"
++#include "third_party/skia/include/core/SkBitmap.h"
++#include "third_party/skia/include/core/SkImage.h"
+ #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_map.h"
+ #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_set.h"
+ #include "third_party/blink/renderer/platform/heap/thread_state.h"
+@@ -556,6 +560,52 @@ void OffscreenCanvas::clearElementGeometry(
+   }
+ }
+ 
++static scoped_refptr<StaticBitmapImage> BottreasNoiseOffscreenExport(
++    scoped_refptr<StaticBitmapImage> image) {
++  const BottreasFingerprint& fp = BottreasFingerprint::Get();
++  if (!image || !fp.CanvasNoiseEnabled()) {
++    return image;
++  }
++  sk_sp<SkImage> src = image->PaintImageForCurrentFrame().GetSwSkImage();
++  if (!src) {
++    return image;
++  }
++  SkBitmap bm;
++  if (!bm.tryAllocPixels(
++          src->imageInfo()
++              .makeColorType(kRGBA_8888_SkColorType)
++              .makeAlphaType(kUnpremul_SkAlphaType),
++          /*rowBytes=*/0)) {
++    return image;
++  }
++  if (!src->readPixels(bm.pixmap(), 0, 0)) {
++    return image;
++  }
++  const uint64_t key = fp.CanvasNoiseKey();
++  for (int y = 0; y < bm.height(); ++y) {
++    uint8_t* row = static_cast<uint8_t*>(bm.getAddr(0, y));
++    if (!row) {
++      continue;
++    }
++    for (int x = 0; x < bm.width(); ++x) {
++      const size_t base_i = static_cast<size_t>(x) * 4u;
++      if (UNSAFE_TODO(row[base_i + 3]) == 0) {
++        continue;
++      }
++      for (int c = 0; c < 3; ++c) {
++        UNSAFE_TODO(row[base_i + c]) = BottreasNoisedChannel(
++            key, UNSAFE_TODO(row[base_i + c]), x, y, c);
++      }
++    }
++  }
++  bm.setImmutable();
++  sk_sp<SkImage> out = SkImages::RasterFromBitmap(bm);
++  if (!out) {
++    return image;
++  }
++  return UnacceleratedStaticBitmapImage::Create(out, image->Orientation());
++}
++
+ ScriptPromise<Blob> OffscreenCanvas::convertToBlob(
+     ScriptState* script_state,
+     const ImageEncodeOptions* options,
+@@ -602,6 +652,7 @@ ScriptPromise<Blob> OffscreenCanvas::convertToBlob(
    }
  
+   scoped_refptr<StaticBitmapImage> image_bitmap = context_->GetImage();
++  image_bitmap = BottreasNoiseOffscreenExport(std::move(image_bitmap));
+   if (image_bitmap) {
+     auto* resolver = MakeGarbageCollected<ScriptPromiseResolver<Blob>>(
+         script_state, exception_state.GetContext());
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+index c4ad3b1..c8c77dd 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+@@ -86,6 +86,7 @@
+ #include "third_party/blink/renderer/core/html/canvas/element_image.h"
+ #include "third_party/blink/renderer/core/html/canvas/glyph_run.h"
+ #include "third_party/blink/renderer/core/html/canvas/html_canvas_element.h"
++#include "third_party/blink/public/common/bottreas_fingerprint.h"
+ #include "third_party/blink/renderer/core/html/canvas/image_data.h"
+ #include "third_party/blink/renderer/core/html/canvas/shaped_text.h"
+ #include "third_party/blink/renderer/core/html/canvas/text_cluster.h"
+@@ -1686,6 +1687,32 @@ ImageData* BaseRenderingContext2D::getImageDataInternal(
+           snapshot->PaintImageForCurrentFrame().GetSkImageInfo().bounds();
+       DCHECK(!bounds.intersect(SkIRect::MakeXYWH(sx, sy, sw, sh)));
+     }
++    const BottreasFingerprint& fp = BottreasFingerprint::Get();
++    if (fp.CanvasNoiseEnabled() &&
++        (image_data->GetSkPixmap().colorType() == kRGBA_8888_SkColorType ||
++         image_data->GetSkPixmap().colorType() == kBGRA_8888_SkColorType)) {
++      const uint64_t key = fp.CanvasNoiseKey();
++      base::span<uint8_t> bytes = image_data->RawByteSpan();
++      const int w = image_data->width();
++      const int h = image_data->height();
++      if (w > 0 && h > 0 &&
++          bytes.size() >= static_cast<size_t>(w) * static_cast<size_t>(h) * 4u) {
++        for (int py = 0; py < h; ++py) {
++          for (int px = 0; px < w; ++px) {
++            const size_t base_idx =
++                (static_cast<size_t>(py) * static_cast<size_t>(w) +
++                 static_cast<size_t>(px)) * 4u;
++            if (bytes[base_idx + 3] == 0) {
++              continue;
++            }
++            for (int c = 0; c < 3; ++c) {
++              bytes[base_idx + c] = BottreasNoisedChannel(
++                  key, bytes[base_idx + c], sx + px, sy + py, c);
++            }
++          }
++        }
++      }
++    }
+   }
+ 
+   return image_data;
 diff --git a/third_party/blink/renderer/modules/webaudio/audio_buffer.cc b/third_party/blink/renderer/modules/webaudio/audio_buffer.cc
-index 9a66186..88935d9 100644
+index 9a66186..204ad70 100644
 --- a/third_party/blink/renderer/modules/webaudio/audio_buffer.cc
 +++ b/third_party/blink/renderer/modules/webaudio/audio_buffer.cc
 @@ -33,6 +33,7 @@
@@ -75,16 +235,371 @@ index 9a66186..88935d9 100644
  #include "third_party/blink/renderer/bindings/modules/v8/v8_audio_buffer_options.h"
  #include "third_party/blink/renderer/modules/webaudio/base_audio_context.h"
  #include "third_party/blink/renderer/platform/audio/audio_bus.h"
-@@ -220,7 +221,11 @@ NotShared<DOMFloat32Array> AudioBuffer::getChannelData(unsigned channel_index) {
-     return NotShared<DOMFloat32Array>(nullptr);
+@@ -320,6 +321,28 @@ void AudioBuffer::Zero() {
    }
- 
--  return NotShared<DOMFloat32Array>(channels_[channel_index].Get());
-+  DOMFloat32Array* channel = channels_[channel_index].Get();
-+  if (channel && channel->length() > 0) {
-+    ApplyBottreasAudioNoise(channel->AsSpan(), channel_index);
-+  }
-+  return NotShared<DOMFloat32Array>(channel);
  }
  
- void AudioBuffer::copyFromChannel(NotShared<DOMFloat32Array> destination,
++void AudioBuffer::BottreasApplyAudioNoise() {
++  if (bottreas_noise_applied_) {
++    return;
++  }
++  bottreas_noise_applied_ = true;
++  const BottreasFingerprint& fp = BottreasFingerprint::Get();
++  if (!fp.AudioNoiseEnabled()) {
++    return;
++  }
++  const uint64_t key = fp.AudioNoiseKey();
++  for (unsigned c = 0; c < channels_.size(); ++c) {
++    DOMFloat32Array* arr = channels_[c].Get();
++    if (!arr) {
++      continue;
++    }
++    base::span<float> s = arr->AsSpan();
++    for (size_t i = 0; i < s.size(); ++i) {
++      s[i] += BottreasAudioDelta(key, c, i);
++    }
++  }
++}
++
+ std::unique_ptr<SharedAudioBuffer> AudioBuffer::CreateSharedAudioBuffer() {
+   return std::make_unique<SharedAudioBuffer>(this);
+ }
+diff --git a/third_party/blink/renderer/modules/webaudio/audio_buffer.h b/third_party/blink/renderer/modules/webaudio/audio_buffer.h
+index 0dd11f8..ad899d4 100644
+--- a/third_party/blink/renderer/modules/webaudio/audio_buffer.h
++++ b/third_party/blink/renderer/modules/webaudio/audio_buffer.h
+@@ -116,6 +116,9 @@ class MODULES_EXPORT AudioBuffer final : public ScriptWrappable {
+ 
+   std::unique_ptr<SharedAudioBuffer> CreateSharedAudioBuffer();
+ 
++  // Bottreas: 在离线渲染完成时对全部声道一次性施加确定性微扰。
++  void BottreasApplyAudioNoise();
++
+  private:
+   bool CreatedSuccessfully(unsigned desired_number_of_channels) const;
+ 
+@@ -123,6 +126,7 @@ class MODULES_EXPORT AudioBuffer final : public ScriptWrappable {
+   uint32_t length_;
+ 
+   HeapVector<Member<DOMFloat32Array>> channels_;
++  bool bottreas_noise_applied_ = false;
+ };
+ 
+ // Shared data that audio threads can hold onto.
+diff --git a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+index a798c39..035f5e0 100644
+--- a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
++++ b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+@@ -677,6 +677,7 @@ void OfflineAudioContext::FireCompletionEvent(AudioBuffer* rendered_buffer) {
+     if (!rendered_buffer) {
+       return;
+     }
++    rendered_buffer->BottreasApplyAudioNoise();
+ 
+     // Call the offline rendering completion event listener.
+     DispatchEvent(*OfflineAudioCompletionEvent::Create(rendered_buffer));
+diff --git a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+index e1a2649..3c1b18b 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+@@ -4847,6 +4847,10 @@ ScriptValue WebGL2RenderingContextBase::getParameter(ScriptState* script_state,
+                                                      GLenum pname) {
+   if (isContextLost())
+     return ScriptValue::CreateNull(script_state->GetIsolate());
++  if (std::optional<ScriptValue> v =
++          BottreasWebGLParameterOverride(script_state, pname)) {
++    return *v;
++  }
+   switch (pname) {
+     case GL_SHADING_LANGUAGE_VERSION: {
+       return WebGLAny(
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+index 77543ff..c114ef7 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -124,6 +124,9 @@
+ #include "third_party/blink/renderer/modules/webgl/webgl_compressed_texture_s3tc_srgb.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_context_attribute_helpers.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_context_event.h"
++#include <array>
++#include "base/compiler_specific.h"
++#include "third_party/blink/public/common/bottreas_fingerprint.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_debug_renderer_info.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_debug_shaders.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_depth_texture.h"
+@@ -3983,6 +3986,10 @@ bool WebGLRenderingContextBase::ExtensionSupportedAndAllowed(
+     return false;
+   if (disabled_extensions_.Contains(String(tracker->ExtensionName())))
+     return false;
++  if (!BottreasFingerprint::Get().WebGLExtensionAllowed(
++          IsWebGL2(), tracker->ExtensionName())) {
++    return false;
++  }
+   return true;
+ }
+ 
+@@ -4127,10 +4134,125 @@ void WebGLRenderingContextBase::RecordANGLEImplementation() {
+                                 context_type_ == Platform::kWebGL2ContextType));
+ }
+ 
++namespace {
++enum class BottreasGLKind { kInt, kInt64, kFloat, kFloatArray2, kIntArray2 };
++struct BottreasGLParam {
++  const char* name;
++  GLenum pname;
++  BottreasGLKind kind;
++};
++constexpr BottreasGLParam kBottreasGLParams[] = {
++    {"ALIASED_POINT_SIZE_RANGE", GL_ALIASED_POINT_SIZE_RANGE, BottreasGLKind::kFloatArray2},
++    {"ALIASED_LINE_WIDTH_RANGE", GL_ALIASED_LINE_WIDTH_RANGE, BottreasGLKind::kFloatArray2},
++    {"MAX_VIEWPORT_DIMS", GL_MAX_VIEWPORT_DIMS, BottreasGLKind::kIntArray2},
++    {"MAX_TEXTURE_SIZE", GL_MAX_TEXTURE_SIZE, BottreasGLKind::kInt},
++    {"SUBPIXEL_BITS", GL_SUBPIXEL_BITS, BottreasGLKind::kInt},
++    {"RED_BITS", GL_RED_BITS, BottreasGLKind::kInt},
++    {"GREEN_BITS", GL_GREEN_BITS, BottreasGLKind::kInt},
++    {"BLUE_BITS", GL_BLUE_BITS, BottreasGLKind::kInt},
++    {"ALPHA_BITS", GL_ALPHA_BITS, BottreasGLKind::kInt},
++    {"DEPTH_BITS", GL_DEPTH_BITS, BottreasGLKind::kInt},
++    {"STENCIL_BITS", GL_STENCIL_BITS, BottreasGLKind::kInt},
++    {"SAMPLE_BUFFERS", GL_SAMPLE_BUFFERS, BottreasGLKind::kInt},
++    {"SAMPLES", GL_SAMPLES, BottreasGLKind::kInt},
++    {"MAX_VERTEX_ATTRIBS", GL_MAX_VERTEX_ATTRIBS, BottreasGLKind::kInt},
++    {"MAX_VERTEX_UNIFORM_VECTORS", GL_MAX_VERTEX_UNIFORM_VECTORS, BottreasGLKind::kInt},
++    {"MAX_VARYING_VECTORS", GL_MAX_VARYING_VECTORS, BottreasGLKind::kInt},
++    {"MAX_COMBINED_TEXTURE_IMAGE_UNITS", GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, BottreasGLKind::kInt},
++    {"MAX_VERTEX_TEXTURE_IMAGE_UNITS", GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS, BottreasGLKind::kInt},
++    {"MAX_TEXTURE_IMAGE_UNITS", GL_MAX_TEXTURE_IMAGE_UNITS, BottreasGLKind::kInt},
++    {"MAX_FRAGMENT_UNIFORM_VECTORS", GL_MAX_FRAGMENT_UNIFORM_VECTORS, BottreasGLKind::kInt},
++    {"MAX_CUBE_MAP_TEXTURE_SIZE", GL_MAX_CUBE_MAP_TEXTURE_SIZE, BottreasGLKind::kInt},
++    {"MAX_RENDERBUFFER_SIZE", GL_MAX_RENDERBUFFER_SIZE, BottreasGLKind::kInt},
++    {"MAX_TEXTURE_MAX_ANISOTROPY_EXT", GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, BottreasGLKind::kFloat},
++    {"MAX_3D_TEXTURE_SIZE", GL_MAX_3D_TEXTURE_SIZE, BottreasGLKind::kInt},
++    {"MAX_ELEMENTS_VERTICES", GL_MAX_ELEMENTS_VERTICES, BottreasGLKind::kInt},
++    {"MAX_ELEMENTS_INDICES", GL_MAX_ELEMENTS_INDICES, BottreasGLKind::kInt},
++    {"MAX_TEXTURE_LOD_BIAS", GL_MAX_TEXTURE_LOD_BIAS, BottreasGLKind::kFloat},
++    {"MAX_DRAW_BUFFERS", GL_MAX_DRAW_BUFFERS, BottreasGLKind::kInt},
++    {"MAX_FRAGMENT_UNIFORM_COMPONENTS", GL_MAX_FRAGMENT_UNIFORM_COMPONENTS, BottreasGLKind::kInt},
++    {"MAX_VERTEX_UNIFORM_COMPONENTS", GL_MAX_VERTEX_UNIFORM_COMPONENTS, BottreasGLKind::kInt},
++    {"MAX_ARRAY_TEXTURE_LAYERS", GL_MAX_ARRAY_TEXTURE_LAYERS, BottreasGLKind::kInt},
++    {"MAX_PROGRAM_TEXEL_OFFSET", GL_MAX_PROGRAM_TEXEL_OFFSET, BottreasGLKind::kInt},
++    {"MAX_VARYING_COMPONENTS", GL_MAX_VARYING_COMPONENTS, BottreasGLKind::kInt},
++    {"MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS", GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS, BottreasGLKind::kInt},
++    {"MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS", GL_MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS, BottreasGLKind::kInt},
++    {"MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS", GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS, BottreasGLKind::kInt},
++    {"MAX_COLOR_ATTACHMENTS", GL_MAX_COLOR_ATTACHMENTS, BottreasGLKind::kInt},
++    {"MAX_SAMPLES", GL_MAX_SAMPLES, BottreasGLKind::kInt},
++    {"MAX_VERTEX_UNIFORM_BLOCKS", GL_MAX_VERTEX_UNIFORM_BLOCKS, BottreasGLKind::kInt},
++    {"MAX_FRAGMENT_UNIFORM_BLOCKS", GL_MAX_FRAGMENT_UNIFORM_BLOCKS, BottreasGLKind::kInt},
++    {"MAX_COMBINED_UNIFORM_BLOCKS", GL_MAX_COMBINED_UNIFORM_BLOCKS, BottreasGLKind::kInt},
++    {"MAX_UNIFORM_BUFFER_BINDINGS", GL_MAX_UNIFORM_BUFFER_BINDINGS, BottreasGLKind::kInt},
++    {"MAX_UNIFORM_BLOCK_SIZE", GL_MAX_UNIFORM_BLOCK_SIZE, BottreasGLKind::kInt64},
++    {"MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS", GL_MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS, BottreasGLKind::kInt64},
++    {"MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS", GL_MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS, BottreasGLKind::kInt64},
++    {"MAX_VERTEX_OUTPUT_COMPONENTS", GL_MAX_VERTEX_OUTPUT_COMPONENTS, BottreasGLKind::kInt},
++    {"MAX_FRAGMENT_INPUT_COMPONENTS", GL_MAX_FRAGMENT_INPUT_COMPONENTS, BottreasGLKind::kInt},
++    {"MAX_SERVER_WAIT_TIMEOUT", GL_MAX_SERVER_WAIT_TIMEOUT, BottreasGLKind::kInt64},
++    {"MAX_ELEMENT_INDEX", GL_MAX_ELEMENT_INDEX, BottreasGLKind::kInt64},
++};
++
++double BottreasNumber(const base::Value& v) {
++  if (v.is_int()) {
++    return v.GetInt();
++  }
++  return v.is_double() ? v.GetDouble() : 0.0;
++}
++}  // namespace
++
++std::optional<ScriptValue> BottreasWebGLParameterOverride(
++    ScriptState* script_state,
++    GLenum pname) {
++  const BottreasFingerprint& fp = BottreasFingerprint::Get();
++  if (!fp.IsEnabled()) {
++    return std::nullopt;
++  }
++  for (const BottreasGLParam& p : kBottreasGLParams) {
++    if (p.pname != pname) {
++      continue;
++    }
++    const base::Value* v = fp.GetWebGLParam(p.name);
++    if (!v) {
++      return std::nullopt;
++    }
++    switch (p.kind) {
++      case BottreasGLKind::kInt:
++        return WebGLAny(script_state, static_cast<int>(BottreasNumber(*v)));
++      case BottreasGLKind::kInt64:
++        return WebGLAny(script_state, static_cast<int64_t>(BottreasNumber(*v)));
++      case BottreasGLKind::kFloat:
++        return WebGLAny(script_state, static_cast<float>(BottreasNumber(*v)));
++      case BottreasGLKind::kFloatArray2:
++      case BottreasGLKind::kIntArray2: {
++        const base::ListValue* list = v->GetIfList();
++        if (!list || list->size() != 2) {
++          return std::nullopt;
++        }
++        if (p.kind == BottreasGLKind::kFloatArray2) {
++          const std::array<GLfloat, 2> arr = {
++              static_cast<GLfloat>(BottreasNumber((*list)[0])),
++              static_cast<GLfloat>(BottreasNumber((*list)[1]))};
++          return WebGLAny(script_state, DOMFloat32Array::Create(base::span(arr)));
++        }
++        const std::array<GLint, 2> arr = {
++            static_cast<GLint>(BottreasNumber((*list)[0])),
++            static_cast<GLint>(BottreasNumber((*list)[1]))};
++        return WebGLAny(script_state, DOMInt32Array::Create(base::span(arr)));
++      }
++    }
++  }
++  return std::nullopt;
++}
++
+ ScriptValue WebGLRenderingContextBase::getParameter(ScriptState* script_state,
+                                                     GLenum pname) {
+   if (isContextLost())
+     return ScriptValue::CreateNull(script_state->GetIsolate());
++  if (std::optional<ScriptValue> v =
++          BottreasWebGLParameterOverride(script_state, pname)) {
++    return *v;
++  }
+   const int kIntZero = 0;
+   switch (pname) {
+     case GL_ACTIVE_TEXTURE:
+@@ -4340,6 +4462,11 @@ ScriptValue WebGLRenderingContextBase::getParameter(ScriptState* script_state,
+       return ScriptValue::CreateNull(script_state->GetIsolate());
+     case WebGLDebugRendererInfo::kUnmaskedRendererWebgl:
+       if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
++        if (std::optional<std::string> v =
++                BottreasFingerprint::Get().GetString("webgl.unmaskedRenderer");
++            v && !v->empty()) {
++          return WebGLAny(script_state, String::FromUtf8(*v));
++        }
+         return WebGLAny(script_state,
+                         String(ContextGL()->GetString(GL_RENDERER)));
+       }
+@@ -4349,6 +4476,11 @@ ScriptValue WebGLRenderingContextBase::getParameter(ScriptState* script_state,
+       return ScriptValue::CreateNull(script_state->GetIsolate());
+     case WebGLDebugRendererInfo::kUnmaskedVendorWebgl:
+       if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
++        if (std::optional<std::string> v =
++                BottreasFingerprint::Get().GetString("webgl.unmaskedVendor");
++            v && !v->empty()) {
++          return WebGLAny(script_state, String::FromUtf8(*v));
++        }
+         return WebGLAny(script_state,
+                         String(ContextGL()->GetString(GL_VENDOR)));
+       }
+@@ -5418,6 +5550,63 @@ void WebGLRenderingContextBase::readPixels(
+   ReadPixelsHelper(x, y, width, height, format, type, pixels.Get(), 0);
+ }
+ 
++static void BottreasNoiseReadPixels(
++    GLint x,
++    GLint y,
++    GLsizei width,
++    GLsizei height,
++    GLenum format,
++    GLenum type,
++    uint8_t* data,
++    const WebGLImageConversion::PixelStoreParams& pack,
++    bool default_framebuffer,
++    const gfx::Size& drawing_buffer_size) {
++  const BottreasFingerprint& fp = BottreasFingerprint::Get();
++  if (!fp.CanvasNoiseEnabled() || !data || width <= 0 || height <= 0 ||
++      type != GL_UNSIGNED_BYTE) {
++    return;
++  }
++  int64_t bpp = 0;
++  if (format == GL_RGBA) {
++    bpp = 4;
++  } else if (format == GL_RGB) {
++    bpp = 3;
++  } else {
++    return;
++  }
++  const int64_t row_pixels = pack.row_length > 0 ? pack.row_length : width;
++  const int64_t align = pack.alignment > 0 ? pack.alignment : 1;
++  const int64_t stride = (row_pixels * bpp + align - 1) / align * align;
++  const int64_t skip = static_cast<int64_t>(pack.skip_rows) * stride +
++                       static_cast<int64_t>(pack.skip_pixels) * bpp;
++  const int64_t fb_w = drawing_buffer_size.width();
++  const int64_t fb_h = drawing_buffer_size.height();
++  const uint64_t key = fp.CanvasNoiseKey();
++  for (int64_t j = 0; j < height; ++j) {
++    const int64_t gy = static_cast<int64_t>(y) + j;
++    if (default_framebuffer && (gy < 0 || gy >= fb_h)) {
++      continue;
++    }
++    const int img_y =
++        static_cast<int>(default_framebuffer ? fb_h - 1 - gy : gy);
++    uint8_t* row = UNSAFE_TODO(data + skip + j * stride);
++    for (int64_t i = 0; i < width; ++i) {
++      const int64_t gx = static_cast<int64_t>(x) + i;
++      if (default_framebuffer && (gx < 0 || gx >= fb_w)) {
++        continue;
++      }
++      uint8_t* px = UNSAFE_TODO(row + i * bpp);
++      if (bpp == 4 && UNSAFE_TODO(px[3]) == 0) {
++        continue;
++      }
++      for (int c = 0; c < 3; ++c) {
++        UNSAFE_TODO(px[c]) = BottreasNoisedChannel(
++            key, UNSAFE_TODO(px[c]), static_cast<int>(gx), img_y, c);
++      }
++    }
++  }
++}
++
+ void WebGLRenderingContextBase::ReadPixelsHelper(GLint x,
+                                                  GLint y,
+                                                  GLsizei width,
+@@ -5490,6 +5679,9 @@ void WebGLRenderingContextBase::ReadPixelsHelper(GLint x,
+       return;
+     }
+     ContextGL()->ReadPixels(x, y, width, height, format, type, data);
++    BottreasNoiseReadPixels(x, y, width, height, format, type, data,
++                            GetPackPixelStoreParams(), !framebuffer,
++                            GetDrawingBuffer()->Size());
+   }
+ }
+ 
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h
+index 8b2344f..cb18c04 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h
+@@ -2113,6 +2113,10 @@ class ScopedUnpackParametersResetRestore {
+   bool enabled_;
+ };
+ 
++MODULES_EXPORT std::optional<ScriptValue> BottreasWebGLParameterOverride(
++    ScriptState* script_state,
++    GLenum pname);
++
+ }  // namespace blink
+ 
+ WTF_ALLOW_MOVE_INIT_AND_COMPARE_WITH_MEM_FUNCTIONS(
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu.cc b/third_party/blink/renderer/modules/webgpu/gpu.cc
+index 15ce045..df4a50d 100644
+--- a/third_party/blink/renderer/modules/webgpu/gpu.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu.cc
+@@ -34,6 +34,7 @@
+ #include "third_party/blink/renderer/core/workers/worker_global_scope.h"
+ #include "third_party/blink/renderer/core/workers/worker_settings.h"
+ #include "third_party/blink/renderer/modules/webgpu/dawn_enum_conversions.h"
++#include "third_party/blink/public/common/bottreas_fingerprint.h"
+ #include "third_party/blink/renderer/modules/webgpu/gpu_adapter.h"
+ #include "third_party/blink/renderer/modules/webgpu/gpu_buffer.h"
+ #include "third_party/blink/renderer/modules/webgpu/gpu_supported_features.h"
+@@ -270,6 +271,13 @@ void GPU::RequestAdapterImpl(
+     ScriptPromiseResolver<IDLNullable<GPUAdapter>>* resolver) {
+   ExecutionContext* execution_context = ExecutionContext::From(script_state);
+ 
++  if (!BottreasFingerprint::Get().WebGPUAllowed()) {
++    OnRequestAdapterCallback(script_state, options, resolver,
++                             wgpu::RequestAdapterStatus::Unavailable,
++                             nullptr, "");
++    return;
++  }
++
+   // Validate that the featureLevel is an allowed feature level string value. If
+   // not return a null adapter. This logic will evolve as feature levels are
+   // added in the future.

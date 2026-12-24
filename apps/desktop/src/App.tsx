@@ -1,25 +1,30 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { MemoryBackend } from "./platform/memory";
 import type { Backend } from "./platform/types";
+import { setLocale, t, useLocale, type LocaleCode } from "./lib/i18n";
 import { toggleTheme } from "./lib/theme";
 import { useActions, useAppState, useBackend } from "./state/context";
 import { Button, IconButton, Notice } from "./ui/components";
 import { Sidebar, type NavItem } from "./ui/Sidebar";
 import { Toasts } from "./ui/toast";
+import { AutomationView } from "./views/AutomationView";
 import { DemoPanel } from "./views/DemoPanel";
 import { EnvironmentsView } from "./views/environments/EnvironmentsView";
+import { ExtensionsView } from "./views/ExtensionsView";
 import { GroupsView } from "./views/GroupsView";
 import { ProxiesView } from "./views/proxies/ProxiesView";
 import { SettingsView } from "./views/settings/SettingsView";
 import { TrashView } from "./views/TrashView";
 
 const PAGES = [
-  { hash: "#/", label: "环境", icon: "environments", View: EnvironmentsView },
-  { hash: "#/proxies", label: "代理", icon: "proxies", View: ProxiesView },
-  { hash: "#/groups", label: "分组", icon: "groups", View: GroupsView },
-  { hash: "#/trash", label: "回收站", icon: "trash", View: TrashView, other: true },
-  { hash: "#/settings", label: "设置", icon: "settings", View: SettingsView, other: true },
-] as const satisfies (NavItem & { View: () => React.ReactNode })[];
+  { hash: "#/", labelKey: "nav.environments", label: "环境", icon: "environments", View: EnvironmentsView },
+  { hash: "#/proxies", labelKey: "nav.proxies", label: "代理", icon: "proxies", View: ProxiesView },
+  { hash: "#/groups", labelKey: "nav.groups", label: "分组", icon: "groups", View: GroupsView },
+  { hash: "#/extensions", labelKey: "nav.extensions", label: "扩展", icon: "extensions", View: ExtensionsView },
+  { hash: "#/automation", labelKey: "nav.automation", label: "自动化", icon: "automation", View: AutomationView },
+  { hash: "#/trash", labelKey: "nav.trash", label: "回收站", icon: "trash", View: TrashView, other: true },
+  { hash: "#/settings", labelKey: "nav.settings", label: "设置", icon: "settings", View: SettingsView, other: true },
+] as const satisfies (NavItem & { labelKey: string; View: () => React.ReactNode })[];
 
 /** 核心不通知代理中途断开，有环境在运行时定时重读。 */
 const POLL_MS = 5000;
@@ -96,17 +101,28 @@ export function App() {
   const backend = useBackend();
   const { refresh } = useActions();
   const loadError = useAppState((state) => state.loadError);
-  const { hash, label, View } = usePage();
+  const locale = useLocale();
+  const { hash, labelKey, View } = usePage();
   const [demoOpen, setDemoOpen] = useState(false);
   useLiveData();
   useSearchShortcut();
+
   useEffect(() => {
-    document.title = `${label} · Bottreas 浏览器`;
-  }, [label]);
+    void backend.settings().then((s) => {
+      if (s.language) setLocale(s.language as LocaleCode);
+    }).catch(() => {});
+  }, [backend]);
+
+  const localizedPages = PAGES.map((p) => ({ ...p, label: t(p.labelKey, locale) }));
+  const currentTitle = t(labelKey, locale);
+
+  useEffect(() => {
+    document.title = `${currentTitle} · ${t("app.title", locale)}`;
+  }, [currentTitle, locale]);
 
   return (
     <div className="shell">
-      <Sidebar items={PAGES} current={hash} />
+      <Sidebar items={localizedPages} current={hash} />
       <div className="content">
         <header className="topbar" data-tauri-drag-region>
           {isMemory(backend) ? (

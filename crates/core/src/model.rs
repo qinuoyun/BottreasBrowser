@@ -30,6 +30,12 @@ pub struct EnvInput {
     #[serde(default)]
     pub start_url: Option<String>,
     #[serde(default)]
+    pub extra_urls: Vec<String>,
+    #[serde(default)]
+    pub starred: bool,
+    #[serde(default)]
+    pub extensions: Vec<String>,
+    #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default)]
     pub fingerprint: Option<FingerprintConfig>,
@@ -48,6 +54,9 @@ impl EnvInput {
             note: String::new(),
             proxy_id: None,
             start_url: None,
+            extra_urls: vec![],
+            starred: false,
+            extensions: vec![],
             tags: vec![],
             fingerprint: None,
         }
@@ -66,6 +75,11 @@ impl EnvInput {
             && !url.starts_with("http://")
         {
             return Err(Error::Invalid("启动页只支持 http 和 https 地址".into()));
+        }
+        for url in &self.extra_urls {
+            if !url.starts_with("https://") && !url.starts_with("http://") {
+                return Err(Error::Invalid("附加启动网址只支持 http 和 https 地址".into()));
+            }
         }
         if let Some(fp) = &self.fingerprint {
             fp.validate()?;
@@ -140,6 +154,9 @@ pub struct ProxyInput {
     /// 只写不读。`None` 表示不改，空字符串表示清除。
     #[serde(default, skip_serializing)]
     pub password: Option<String>,
+    /// 可选到期时间（Unix 毫秒时间戳）。
+    #[serde(default)]
+    pub expires_at: Option<i64>,
 }
 
 impl std::fmt::Debug for ProxyInput {

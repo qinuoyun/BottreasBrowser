@@ -454,6 +454,7 @@ mod tests {
             port,
             username: Some("someone".into()),
             password: Some("hunter2".into()),
+            expires_at: None,
         };
         let proxy = manager.create_proxy(&input).unwrap();
         let upstream = Upstream {

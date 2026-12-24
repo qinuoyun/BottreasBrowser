@@ -15,12 +15,14 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema.sql"),
     include_str!("migrations/2-overview.sql"),
     include_str!("migrations/3-fingerprint.sql"),
+    include_str!("migrations/4-pillar2.sql"),
 ];
 
 const ENV_COLUMNS: &str = "id, name, color, group_id, note, proxy_id, start_url, kernel_major, \
-                           created_at, last_started_at, deleted_at, fingerprint";
+                           created_at, last_started_at, deleted_at, fingerprint, \
+                           starred, extra_urls, extensions";
 const PROXY_COLUMNS: &str = "id, name, scheme, host, port, username, updated_at, last_check_at, \
-                             last_exit_ip, last_exit_country";
+                             last_exit_ip, last_exit_country, expires_at";
 
 pub fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64
@@ -66,11 +68,34 @@ impl Store {
             .fingerprint
             .as_ref()
             .map(|fp| serde_json::to_string(fp).expect("指纹配置总能转成 JSON"));
+        let extra_urls_json = if input.extra_urls.is_empty() {
+            None
+        } else {
+            Some(serde_json::to_string(&input.extra_urls).expect("URL 列表总能转成 JSON"))
+        };
+        let extensions_json = if input.extensions.is_empty() {
+            None
+        } else {
+            Some(serde_json::to_string(&input.extensions).expect("扩展列表总能转成 JSON"))
+        };
         tx.execute(
-            "INSERT INTO environments (id, name, color, group_id, note, proxy_id, start_url, created_at, fingerprint) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![id, input.name, input.color, input.group_id, input.note, input.proxy_id,
-                    input.start_url, now_ms(), fp_json],
+            "INSERT INTO environments (id, name, color, group_id, note, proxy_id, start_url, \
+             created_at, fingerprint, starred, extra_urls, extensions) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                id,
+                input.name,
+                input.color,
+                input.group_id,
+                input.note,
+                input.proxy_id,
+                input.start_url,
+                now_ms(),
+                fp_json,
+                i32::from(input.starred),
+                extra_urls_json,
+                extensions_json,
+            ],
         )?;
         set_tags(&tx, &id, &input.tags)?;
         tx.commit()?;
@@ -87,9 +112,20 @@ impl Store {
             .fingerprint
             .as_ref()
             .map(|fp| serde_json::to_string(fp).expect("指纹配置总能转成 JSON"));
+        let extra_urls_json = if input.extra_urls.is_empty() {
+            None
+        } else {
+            Some(serde_json::to_string(&input.extra_urls).expect("URL 列表总能转成 JSON"))
+        };
+        let extensions_json = if input.extensions.is_empty() {
+            None
+        } else {
+            Some(serde_json::to_string(&input.extensions).expect("扩展列表总能转成 JSON"))
+        };
         let changed = tx.execute(
             "UPDATE environments SET name = ?2, color = ?3, group_id = ?4, note = ?5, \
-             proxy_id = ?6, start_url = ?7, fingerprint = ?8 WHERE id = ?1",
+             proxy_id = ?6, start_url = ?7, fingerprint = ?8, starred = ?9, \
+             extra_urls = ?10, extensions = ?11 WHERE id = ?1",
             params![
                 id,
                 input.name,
@@ -98,7 +134,10 @@ impl Store {
                 input.note,
                 input.proxy_id,
                 input.start_url,
-                fp_json
+                fp_json,
+                i32::from(input.starred),
+                extra_urls_json,
+                extensions_json,
             ],
         )?;
         if changed == 0 {
@@ -126,7 +165,7 @@ impl Store {
              WHERE (deleted_at IS NOT NULL) = ?1 AND (?2 IS NULL OR group_id = ?2) \
              AND (?3 IS NULL OR EXISTS (SELECT 1 FROM environment_tags et JOIN tags t \
                   ON t.id = et.tag_id WHERE et.environment_id = e.id AND t.name = ?3)) \
-             ORDER BY created_at, id"
+             ORDER BY starred DESC, created_at, id"
         );
         let mut envs = conn
             .prepare(&sql)?
@@ -210,8 +249,8 @@ impl Store {
         input.validate()?;
         let id = Uuid::new_v4().to_string();
         self.conn().execute(
-            "INSERT INTO proxies (id, name, scheme, host, port, username, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO proxies (id, name, scheme, host, port, username, updated_at, expires_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 id,
                 input.name,
@@ -219,7 +258,8 @@ impl Store {
                 input.host,
                 input.port,
                 input.username,
-                now_ms()
+                now_ms(),
+                input.expires_at,
             ],
         )?;
         self.proxy(&id)
@@ -229,7 +269,7 @@ impl Store {
         input.validate()?;
         let changed = self.conn().execute(
             "UPDATE proxies SET name = ?2, scheme = ?3, host = ?4, port = ?5, username = ?6, \
-             updated_at = MAX(updated_at + 1, ?7) WHERE id = ?1",
+             updated_at = MAX(updated_at + 1, ?7), expires_at = ?8 WHERE id = ?1",
             params![
                 id,
                 input.name,
@@ -237,7 +277,8 @@ impl Store {
                 input.host,
                 input.port,
                 input.username,
-                now_ms()
+                now_ms(),
+                input.expires_at,
             ],
         )?;
         found(changed, "代理")?;
@@ -293,6 +334,98 @@ impl Store {
         self.conn().execute("DELETE FROM settings WHERE key = ?1", [key])?;
         Ok(())
     }
+
+    /// 供同 crate 扩展模块（vault / proxy_pool / extensions / rpa / backup）复用数据库连接。
+    pub(crate) fn with_conn<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        let conn = self.conn();
+        f(&conn)
+    }
+
+    /// 批量设置星标置顶。
+    pub fn set_starred(&self, id: &str, starred: bool) -> Result<Environment> {
+        found(
+            self.conn().execute(
+                "UPDATE environments SET starred = ?2 WHERE id = ?1",
+                params![id, i32::from(starred)],
+            )?,
+            "环境",
+        )?;
+        self.environment(id)
+    }
+
+    /// 批量改代理。
+    pub fn batch_set_proxy(&self, env_ids: &[String], proxy_id: Option<&str>) -> Result<usize> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        if let Some(pid) = proxy_id
+            && !tx.prepare("SELECT 1 FROM proxies WHERE id = ?1")?.exists([pid])?
+        {
+            return Err(Error::NotFound("代理"));
+        }
+        let mut updated = 0;
+        for id in env_ids {
+            updated += tx.execute(
+                "UPDATE environments SET proxy_id = ?2 WHERE id = ?1",
+                params![id, proxy_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    /// 批量改分组。
+    pub fn batch_set_group(&self, env_ids: &[String], group_id: Option<&str>) -> Result<usize> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        if let Some(gid) = group_id
+            && !tx.prepare("SELECT 1 FROM groups WHERE id = ?1")?.exists([gid])?
+        {
+            return Err(Error::NotFound("分组"));
+        }
+        let mut updated = 0;
+        for id in env_ids {
+            updated += tx.execute(
+                "UPDATE environments SET group_id = ?2 WHERE id = ?1",
+                params![id, group_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    /// 批量追加标签（保留原有标签）。
+    pub fn batch_add_tags(&self, env_ids: &[String], tags: &[String]) -> Result<usize> {
+        let clean: Vec<&str> = tags.iter().map(|t| t.trim()).filter(|t| !t.is_empty()).collect();
+        if clean.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let mut updated = 0;
+        for id in env_ids {
+            if !tx.prepare("SELECT 1 FROM environments WHERE id = ?1")?.exists([id])? {
+                continue;
+            }
+            for tag in &clean {
+                tx.execute("INSERT OR IGNORE INTO tags (name) VALUES (?1)", [tag])?;
+                tx.execute(
+                    "INSERT OR IGNORE INTO environment_tags SELECT ?1, id FROM tags WHERE name = ?2",
+                    [id.as_str(), *tag],
+                )?;
+            }
+            updated += 1;
+        }
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    /// 列出全部键值对设置（用于全量备份）。
+    pub fn all_settings(&self) -> Result<Vec<(String, String)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT key, value FROM settings ORDER BY key")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
 }
 
 fn found(changed: usize, what: &'static str) -> Result<()> {
@@ -338,6 +471,15 @@ fn tags_of(conn: &Connection, id: &str) -> Result<Vec<String>> {
 fn env_from_row(r: &Row) -> rusqlite::Result<Environment> {
     let fp_json: Option<String> = r.get(11)?;
     let fingerprint = fp_json.and_then(|s| serde_json::from_str::<FingerprintConfig>(&s).ok());
+    let starred: i32 = r.get(12)?;
+    let extra_urls_json: Option<String> = r.get(13)?;
+    let extra_urls = extra_urls_json
+        .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+        .unwrap_or_default();
+    let extensions_json: Option<String> = r.get(14)?;
+    let extensions = extensions_json
+        .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+        .unwrap_or_default();
     Ok(Environment {
         id: r.get(0)?,
         input: EnvInput {
@@ -347,6 +489,9 @@ fn env_from_row(r: &Row) -> rusqlite::Result<Environment> {
             note: r.get(4)?,
             proxy_id: r.get(5)?,
             start_url: r.get(6)?,
+            extra_urls,
+            starred: starred != 0,
+            extensions,
             tags: vec![],
             fingerprint,
         },
@@ -369,6 +514,7 @@ fn proxy_from_row(r: &Row) -> rusqlite::Result<Proxy> {
             port: r.get(4)?,
             username: r.get(5)?,
             password: None,
+            expires_at: r.get(10)?,
         },
         updated_at: r.get(6)?,
         last_check_at: r.get(7)?,

@@ -20,6 +20,7 @@ bottreas-api.workspace = true
 bottreas-core.workspace = true
 log.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 tauri.workspace = true
 tauri-plugin-dialog.workspace = true
 tauri-plugin-log.workspace = true

@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "Bottreas 网页翻译",
+  "version": "1.0.0",
+  "description": "Bottreas 内置网页划词与整页翻译插件，支持跨平台环境独立开关。",
+  "permissions": ["activeTab", "scripting", "storage"],
+  "action": {
+    "default_title": "Bottreas 网页翻译",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

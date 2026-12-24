@@ -17,6 +17,7 @@ fn proxy_input() -> ProxyInput {
         port: 1080,
         username: Some("u".into()),
         password: Some("secret-pw".into()),
+        expires_at: None,
     }
 }
 

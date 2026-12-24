@@ -46,6 +46,25 @@ const PATHS = {
   close: <path d="m6 6 12 12M18 6 6 18" />,
   check: <path d="m5 12 5 5 9-10" />,
   alert: <path d="M12 4 2.5 20h19zM12 10v4M12 17h.01" />,
+  extensions: (
+    <path d="M14 4a2 2 0 1 1 4 0v2h2v5h-2a2 2 0 1 0 0 4h2v5h-5v-2a2 2 0 1 0-4 0v2H4v-5h2a2 2 0 1 0 0-4H4V6h6V4a2 2 0 1 1 4 0z" />
+  ),
+  automation: (
+    <>
+      <rect x="4" y="4" width="6" height="6" rx="1.5" />
+      <rect x="14" y="14" width="6" height="6" rx="1.5" />
+      <path d="M10 7h4a3 3 0 0 1 3 3v4" />
+    </>
+  ),
+  star: (
+    <path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3 6.4 20.2l1.1-6.2L3 9.6l6.2-.9z" />
+  ),
+  copy: (
+    <>
+      <rect x="9" y="9" width="11" height="11" rx="2" />
+      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+    </>
+  ),
 } satisfies Record<string, ReactElement>;
 
 export type IconName = keyof typeof PATHS;

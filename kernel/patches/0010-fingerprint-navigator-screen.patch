@@ -1,52 +1,221 @@
-标题: 内核级指纹：Navigator 硬件参数与 Screen 尺寸原生覆盖
-目的: 在 Blink C++ 层按环境指纹配置输出 navigator.platform、vendor、
-  hardwareConcurrency、deviceMemory 与 screen 宽高，不通过 JS hook 注入。
+标题: 内核级指纹：UA / Client Hints / Navigator / Screen / DPR / CSS 媒体查询与永久时区覆盖
+目的: 在 C++ 底层统一输出 User-Agent、低高熵 Client Hints（含 Google Chrome 品牌列表）、
+  navigator.platform/vendor/hardwareConcurrency/deviceMemory、screen 全属性、窗口外框封顶、
+  devicePixelRatio 与 CSS MediaValues 联动以及 ICU 永久时区覆盖，跨新标签/弹窗/iframe/Worker 一致。
 影响文件:
+  components/embedder_support/user_agent_utils.cc
+  third_party/blink/renderer/core/execution_context/navigator_base.cc
   third_party/blink/renderer/core/frame/navigator_id.cc
   third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
   third_party/blink/renderer/core/frame/navigator_device_memory.cc
   third_party/blink/renderer/core/frame/screen.cc
-验证: 能应用到 160.0.8195.45 的源码（已核对 String::FromUtf8）。未编译，效果待 CI 编译后实测。
+  third_party/blink/renderer/core/frame/local_dom_window.cc
+  third_party/blink/renderer/core/css/media_values.cc
+  third_party/blink/renderer/core/timezone/timezone_controller.cc
+验证: 已对照 Chromium 160.0.8195.45 源码核对签名并通过 verify-patches；未编译，待统一 CI 编译后三平台实测。
 
-diff --git a/third_party/blink/renderer/core/frame/navigator_id.cc b/third_party/blink/renderer/core/frame/navigator_id.cc
-index 7ff6522..9fc0f83 100644
---- a/third_party/blink/renderer/core/frame/navigator_id.cc
-+++ b/third_party/blink/renderer/core/frame/navigator_id.cc
-@@ -34,6 +34,7 @@
+diff --git a/components/embedder_support/user_agent_utils.cc b/components/embedder_support/user_agent_utils.cc
+index afd1e4c..af6f417 100644
+--- a/components/embedder_support/user_agent_utils.cc
++++ b/components/embedder_support/user_agent_utils.cc
+@@ -29,6 +29,7 @@
+ #include "net/http/http_util.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
++#include "third_party/blink/public/common/bottreas_fingerprint.h"
+ 
+ #if BUILDFLAG(IS_WIN)
+ #include <windows.h>
+@@ -165,6 +166,10 @@ const blink::UserAgentBrandList GetUserAgentBrandList(
+ #if !BUILDFLAG(CHROMIUM_BRANDING)
+   brand = version_info::GetProductName();
+ #endif
++  // Bottreas: 启用指纹档案时对齐真 Chrome 品牌列表（Chromium + Google Chrome + GREASE）。
++  if (blink::BottreasFingerprint::Get().IsEnabled()) {
++    brand = "Google Chrome";
++  }
+ 
+   std::string brand_version =
+       output_version_type == blink::UserAgentBrandVersionType::kFullVersion
+@@ -486,6 +491,11 @@ std::optional<std::string> GetUserAgentFromCommandLine() {
+ }
+ 
+ std::string GetUserAgent() {
++  if (std::optional<std::string> fp_ua =
++          blink::BottreasFingerprint::Get().GetString("browser.userAgent");
++      fp_ua && net::HttpUtil::IsValidHeaderValue(*fp_ua)) {
++    return *fp_ua;
++  }
+   std::optional<std::string> custom_ua = GetUserAgentFromCommandLine();
+   if (custom_ua.has_value()) {
+     return custom_ua.value();
+@@ -644,6 +654,14 @@ blink::UserAgentMetadata GetUserAgentMetadata(bool only_low_entropy_ch) {
+   metadata.mobile = GetMobileBitForUAMetadata();
+   metadata.platform = GetPlatformForUAMetadata();
+ 
++  const blink::BottreasFingerprint& fp = blink::BottreasFingerprint::Get();
++  if (fp.IsEnabled()) {
++    if (std::optional<std::string> v = fp.GetString("clientHints.platform")) {
++      metadata.platform = *v;
++    }
++    metadata.mobile = fp.GetBool("clientHints.mobile").value_or(false);
++  }
++
+   // For users providing a valid user-agent override via the command line:
+   // If kUACHOverrideBlank is enabled, set user-agent metadata with the
+   // default blank values, otherwise return the default UserAgentMetadata values
+@@ -651,7 +669,7 @@ blink::UserAgentMetadata GetUserAgentMetadata(bool only_low_entropy_ch) {
+   // Notes: Sending low entropy hints with empty values may cause requests being
+   // blocked by web application firewall software, etc.
+   std::optional<std::string> custom_ua = GetUserAgentFromCommandLine();
+-  if (custom_ua.has_value()) {
++  if (custom_ua.has_value() && !fp.IsEnabled()) {
+     return base::FeatureList::IsEnabled(blink::features::kUACHOverrideBlank)
+                ? blink::UserAgentMetadata()
+                : metadata;
+@@ -671,6 +689,21 @@ blink::UserAgentMetadata GetUserAgentMetadata(bool only_low_entropy_ch) {
+   metadata.bitness = GetCpuBitness();
+   metadata.wow64 = IsWoW64();
+   metadata.platform_version = GetPlatformVersion();
++  if (fp.IsEnabled()) {
++    if (std::optional<std::string> v = fp.GetString("clientHints.architecture")) {
++      metadata.architecture = *v;
++    }
++    if (std::optional<std::string> v = fp.GetString("clientHints.bitness")) {
++      metadata.bitness = *v;
++    }
++    if (std::optional<std::string> v = fp.GetString("clientHints.model")) {
++      metadata.model = *v;
++    }
++    if (std::optional<std::string> v = fp.GetString("clientHints.platformVersion")) {
++      metadata.platform_version = *v;
++    }
++    metadata.wow64 = false;
++  }
+   return metadata;
+ }
+ 
+diff --git a/third_party/blink/renderer/core/css/media_values.cc b/third_party/blink/renderer/core/css/media_values.cc
+index 8d4c988..4ea15c9 100644
+--- a/third_party/blink/renderer/core/css/media_values.cc
++++ b/third_party/blink/renderer/core/css/media_values.cc
+@@ -29,6 +29,7 @@
+ #include "third_party/blink/renderer/platform/network/network_state_notifier.h"
+ #include "third_party/blink/renderer/platform/widget/frame_widget.h"
+ #include "ui/base/mojom/window_show_state.mojom-blink.h"
++#include "third_party/blink/public/common/bottreas_fingerprint.h"
+ #include "ui/display/screen_info.h"
+ 
+ namespace blink {
+@@ -164,6 +165,10 @@ double MediaValues::CalculateDynamicViewportHeight(LocalFrame* frame) {
+ 
+ int MediaValues::CalculateDeviceWidth(LocalFrame* frame) {
+   DCHECK(frame && frame->View() && frame->GetSettings() && frame->GetPage());
++  if (std::optional<int> v = BottreasFingerprint::Get().GetInt("screen.width");
++      v && *v > 0) {
++    return *v;
++  }
+   const display::ScreenInfo& screen_info =
+       frame->GetPage()->GetChromeClient().GetScreenInfo(*frame);
+   int device_width = screen_info.rect.width();
+@@ -176,6 +181,10 @@ int MediaValues::CalculateDeviceWidth(LocalFrame* frame) {
+ 
+ int MediaValues::CalculateDeviceHeight(LocalFrame* frame) {
+   DCHECK(frame && frame->View() && frame->GetSettings() && frame->GetPage());
++  if (std::optional<int> v = BottreasFingerprint::Get().GetInt("screen.height");
++      v && *v > 0) {
++    return *v;
++  }
+   const display::ScreenInfo& screen_info =
+       frame->GetPage()->GetChromeClient().GetScreenInfo(*frame);
+   int device_height = screen_info.rect.height();
+@@ -193,6 +202,11 @@ bool MediaValues::CalculateStrictMode(LocalFrame* frame) {
+ }
+ 
+ float MediaValues::CalculateDevicePixelRatio(LocalFrame* frame) {
++  if (std::optional<double> dpr =
++          BottreasFingerprint::Get().GetDouble("devicePixelRatio");
++      dpr && *dpr > 0.0) {
++    return static_cast<float>(*dpr);
++  }
+   return frame->DevicePixelRatio();
+ }
+ 
+diff --git a/third_party/blink/renderer/core/execution_context/navigator_base.cc b/third_party/blink/renderer/core/execution_context/navigator_base.cc
+index 83f427c..14192c6 100644
+--- a/third_party/blink/renderer/core/execution_context/navigator_base.cc
++++ b/third_party/blink/renderer/core/execution_context/navigator_base.cc
+@@ -6,6 +6,7 @@
+ 
  #include "base/feature_list.h"
- #include "base/no_destructor.h"
  #include "build/build_config.h"
 +#include "third_party/blink/public/common/bottreas_fingerprint.h"
  #include "third_party/blink/public/common/features.h"
- #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+ #include "third_party/blink/renderer/core/frame/navigator_concurrent_hardware.h"
+@@ -32,6 +33,11 @@ constexpr char kLinuxX86_64[] = "Linux x86_64";
+ #endif
  
-@@ -60,6 +61,10 @@ String NavigatorID::appVersion() {
+ String GetReducedNavigatorPlatform() {
++  if (std::optional<std::string> p =
++          BottreasFingerprint::Get().GetString("browser.platform");
++      p && !p->empty()) {
++    return String::FromUtf8(*p);
++  }
+ #if BUILDFLAG(IS_ANDROID)
+   if (base::android::device_info::is_desktop() ||
+       base::android::device_info::is_xr()) {
+diff --git a/third_party/blink/renderer/core/frame/local_dom_window.cc b/third_party/blink/renderer/core/frame/local_dom_window.cc
+index ae1e6f8..7912f55 100644
+--- a/third_party/blink/renderer/core/frame/local_dom_window.cc
++++ b/third_party/blink/renderer/core/frame/local_dom_window.cc
+@@ -25,6 +25,7 @@
+  */
+ 
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
++#include "third_party/blink/public/common/bottreas_fingerprint.h"
+ 
+ #include <memory>
+ #include <optional>
+@@ -1714,6 +1715,10 @@ int LocalDOMWindow::outerHeight() const {
+     height = static_cast<int>(lroundf(
+         height * chrome_client.GetScreenInfo(*frame).text_scale_multiplier));
+   }
++  if (std::optional<int> sh = BottreasFingerprint::Get().GetInt("screen.height");
++      sh && *sh > 0 && height > *sh) {
++    height = *sh;
++  }
+   return height;
  }
  
- String NavigatorID::platform() const {
-+  if (const BottreasFingerprint* fp = GetBottreasFingerprint();
-+      fp && !fp->platform.empty()) {
-+    return String::FromUtf8(fp->platform);
+@@ -1746,6 +1751,10 @@ int LocalDOMWindow::outerWidth() const {
+     width = static_cast<int>(lroundf(
+         width * chrome_client.GetScreenInfo(*frame).text_scale_multiplier));
+   }
++  if (std::optional<int> sw = BottreasFingerprint::Get().GetInt("screen.width");
++      sw && *sw > 0 && width > *sw) {
++    width = *sw;
 +  }
- #if BUILDFLAG(IS_MAC)
-   // Match Safari and Mozilla on Mac x86.
-   return "MacIntel";
-@@ -98,6 +103,10 @@ String NavigatorID::vendor() const {
-   // https://www.w3.org/Bugs/Public/show_bug.cgi?id=27786
-   // https://groups.google.com/a/chromium.org/forum/#!topic/blink-dev/QrgyulnqvmE
-   // https://html.spec.whatwg.org/multipage/system-state.html#dom-navigator-vendor
-+  if (const BottreasFingerprint* fp = GetBottreasFingerprint();
-+      fp && !fp->vendor.empty()) {
-+    return String::FromUtf8(fp->vendor);
-+  }
-   return "Google Inc.";
+   return width;
  }
  
+@@ -1956,6 +1965,11 @@ double LocalDOMWindow::devicePixelRatio() const {
+   if (!GetFrame()) {
+     return 0.0;
+   }
++  if (std::optional<double> dpr =
++          BottreasFingerprint::Get().GetDouble("devicePixelRatio");
++      dpr && *dpr > 0.0) {
++    return *dpr;
++  }
+ 
+   return GetFrame()->DevicePixelRatio();
+ }
 diff --git a/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc b/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
-index f5c0db2..6cb4b87 100644
+index f5c0db2..9b62353 100644
 --- a/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
 +++ b/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
-@@ -5,10 +5,15 @@
+@@ -5,10 +5,16 @@
  #include "third_party/blink/renderer/core/frame/navigator_concurrent_hardware.h"
  
  #include "base/system/sys_info.h"
@@ -55,15 +224,16 @@ index f5c0db2..6cb4b87 100644
  namespace blink {
  
  unsigned NavigatorConcurrentHardware::hardwareConcurrency() const {
-+  if (const BottreasFingerprint* fp = GetBottreasFingerprint();
-+      fp && fp->hardware_concurrency > 0) {
-+    return fp->hardware_concurrency;
++  if (std::optional<int> cores =
++          BottreasFingerprint::Get().GetInt("hardware.cores");
++      cores && *cores > 0) {
++    return static_cast<unsigned>(*cores);
 +  }
    return static_cast<unsigned>(base::SysInfo::NumberOfProcessors());
  }
  
 diff --git a/third_party/blink/renderer/core/frame/navigator_device_memory.cc b/third_party/blink/renderer/core/frame/navigator_device_memory.cc
-index 05fa33e..7fc26a5 100644
+index 05fa33e..687aea4 100644
 --- a/third_party/blink/renderer/core/frame/navigator_device_memory.cc
 +++ b/third_party/blink/renderer/core/frame/navigator_device_memory.cc
 @@ -4,6 +4,7 @@
@@ -74,19 +244,56 @@ index 05fa33e..7fc26a5 100644
  #include "third_party/blink/public/common/device_memory/approximated_device_memory.h"
  #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-shared.h"
  #include "third_party/blink/renderer/core/dom/document.h"
-@@ -12,6 +13,10 @@
+@@ -12,6 +13,11 @@
  namespace blink {
  
  float NavigatorDeviceMemory::deviceMemory() const {
-+  if (const BottreasFingerprint* fp = GetBottreasFingerprint();
-+      fp && fp->device_memory > 0.0f) {
-+    return fp->device_memory;
++  if (std::optional<double> mem =
++          BottreasFingerprint::Get().GetDouble("hardware.deviceMemory");
++      mem && *mem > 0.0) {
++    return static_cast<float>(*mem);
 +  }
    return ApproximatedDeviceMemory::GetApproximatedDeviceMemory();
  }
  
+diff --git a/third_party/blink/renderer/core/frame/navigator_id.cc b/third_party/blink/renderer/core/frame/navigator_id.cc
+index 7ff6522..cd8f3bd 100644
+--- a/third_party/blink/renderer/core/frame/navigator_id.cc
++++ b/third_party/blink/renderer/core/frame/navigator_id.cc
+@@ -34,6 +34,7 @@
+ #include "base/feature_list.h"
+ #include "base/no_destructor.h"
+ #include "build/build_config.h"
++#include "third_party/blink/public/common/bottreas_fingerprint.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
+ 
+@@ -60,6 +61,11 @@ String NavigatorID::appVersion() {
+ }
+ 
+ String NavigatorID::platform() const {
++  if (std::optional<std::string> p =
++          BottreasFingerprint::Get().GetString("browser.platform");
++      p && !p->empty()) {
++    return String::FromUtf8(*p);
++  }
+ #if BUILDFLAG(IS_MAC)
+   // Match Safari and Mozilla on Mac x86.
+   return "MacIntel";
+@@ -98,6 +104,11 @@ String NavigatorID::vendor() const {
+   // https://www.w3.org/Bugs/Public/show_bug.cgi?id=27786
+   // https://groups.google.com/a/chromium.org/forum/#!topic/blink-dev/QrgyulnqvmE
+   // https://html.spec.whatwg.org/multipage/system-state.html#dom-navigator-vendor
++  if (std::optional<std::string> v =
++          BottreasFingerprint::Get().GetString("browser.vendor");
++      v && !v->empty()) {
++    return String::FromUtf8(*v);
++  }
+   return "Google Inc.";
+ }
+ 
 diff --git a/third_party/blink/renderer/core/frame/screen.cc b/third_party/blink/renderer/core/frame/screen.cc
-index 8bc2c67..2b301c9 100644
+index 8bc2c67..47da81f 100644
 --- a/third_party/blink/renderer/core/frame/screen.cc
 +++ b/third_party/blink/renderer/core/frame/screen.cc
 @@ -31,6 +31,7 @@
@@ -97,45 +304,104 @@ index 8bc2c67..2b301c9 100644
  #include "third_party/blink/renderer/core/dom/document.h"
  #include "third_party/blink/renderer/core/event_target_names.h"
  #include "third_party/blink/renderer/core/frame/local_dom_window.h"
-@@ -91,12 +92,20 @@ bool Screen::AreWebExposedScreenPropertiesEqual(
+@@ -89,12 +90,20 @@ bool Screen::AreWebExposedScreenPropertiesEqual(
+ }
+ 
  int Screen::height() const {
++  if (std::optional<int> v = BottreasFingerprint::Get().GetInt("screen.height");
++      v && *v > 0) {
++    return *v;
++  }
    if (!DomWindow())
      return 0;
-+  if (const BottreasFingerprint* fp = GetBottreasFingerprint();
-+      fp && fp->screen_height > 0) {
-+    return fp->screen_height;
-+  }
    return GetRect(/*available=*/false).height();
  }
  
  int Screen::width() const {
++  if (std::optional<int> v = BottreasFingerprint::Get().GetInt("screen.width");
++      v && *v > 0) {
++    return *v;
++  }
    if (!DomWindow())
      return 0;
-+  if (const BottreasFingerprint* fp = GetBottreasFingerprint();
-+      fp && fp->screen_width > 0) {
-+    return fp->screen_width;
-+  }
    return GetRect(/*available=*/false).width();
+@@ -105,6 +114,10 @@ unsigned Screen::colorDepth() const {
+   // return it for privacy considerations, it should return 24."
+   //
+   // https://drafts.csswg.org/cssom-view/#dom-screen-colordepth
++  if (std::optional<int> v = BottreasFingerprint::Get().GetInt("screen.colorDepth");
++      v && *v > 0) {
++    return static_cast<unsigned>(*v);
++  }
+   unsigned unknown_color_depth = 24u;
+ 
+   if (!DomWindow()) {
+@@ -120,24 +133,38 @@ unsigned Screen::pixelDepth() const {
  }
  
-@@ -134,12 +143,20 @@ int Screen::availTop() const {
- int Screen::availHeight() const {
+ int Screen::availLeft() const {
++  if (BottreasFingerprint::Get().IsEnabled()) {
++    return 0;
++  }
    if (!DomWindow())
      return 0;
-+  if (const BottreasFingerprint* fp = GetBottreasFingerprint();
-+      fp && fp->screen_height > 40) {
-+    return fp->screen_height - 40;
+   return GetRect(/*available=*/true).x();
+ }
+ 
+ int Screen::availTop() const {
++  if (BottreasFingerprint::Get().IsEnabled()) {
++    return 0;
 +  }
+   if (!DomWindow())
+     return 0;
+   return GetRect(/*available=*/true).y();
+ }
+ 
+ int Screen::availHeight() const {
++  if (std::optional<int> v = BottreasFingerprint::Get().GetInt("screen.availHeight");
++      v && *v > 0) {
++    return *v;
++  }
+   if (!DomWindow())
+     return 0;
    return GetRect(/*available=*/true).height();
  }
  
  int Screen::availWidth() const {
++  if (std::optional<int> v = BottreasFingerprint::Get().GetInt("screen.availWidth");
++      v && *v > 0) {
++    return *v;
++  }
    if (!DomWindow())
      return 0;
-+  if (const BottreasFingerprint* fp = GetBottreasFingerprint();
-+      fp && fp->screen_width > 0) {
-+    return fp->screen_width;
-+  }
    return GetRect(/*available=*/true).width();
+diff --git a/third_party/blink/renderer/core/timezone/timezone_controller.cc b/third_party/blink/renderer/core/timezone/timezone_controller.cc
+index 99c9a68..88bd3bf 100644
+--- a/third_party/blink/renderer/core/timezone/timezone_controller.cc
++++ b/third_party/blink/renderer/core/timezone/timezone_controller.cc
+@@ -11,6 +11,7 @@
+ #include "mojo/public/cpp/bindings/remote.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/common/switches.h"
++#include "third_party/blink/public/common/bottreas_fingerprint.h"
+ #include "third_party/blink/public/common/thread_safe_browser_interface_broker_proxy.h"
+ #include "third_party/blink/public/platform/platform.h"
+ #include "third_party/blink/public/platform/task_type.h"
+@@ -100,6 +101,17 @@ TimeZoneController::TimeZoneController() {
+   if (!base::FeatureList::IsEnabled(kLazyBlinkTimezoneInit)) {
+     host_timezone_id_ = GetCurrentTimezoneId();
+   }
++  if (std::optional<std::string> tz =
++          BottreasFingerprint::Get().GetString("timezone");
++      tz && !tz->empty()) {
++    const String id = String::FromUtf8(*tz);
++    if (SetIcuTimeZoneAndNotifyV8(id)) {
++      base::AutoLock locker(lock_);
++      override_timezone_id_ = id;
++    } else {
++      LOG(ERROR) << "[bottreas] 档案里的时区无效: " << *tz;
++    }
++  }
  }
  
+ TimeZoneController::~TimeZoneController() = default;

@@ -14,17 +14,26 @@ use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::ai::{self, AiConfigInput, AiConfigView, AiTestResult, ChatReply, ChatRequest};
+use crate::autostart;
+use crate::backup::{self, BackupSummary};
+use crate::bulk::{self, BatchCreateInput, CsvImportReport};
 use crate::cdp::Cdp;
 use crate::check::{CheckResult, DEFAULT_CHECK_URL, check};
-use crate::fingerprint::{FingerprintConfig, WebRtcMode};
+use crate::extensions::{self, ExtensionItem};
+use crate::fingerprint::{FingerprintConfig, OsProfile, WebRtcMode};
 use crate::forwarder::Forwarder;
 use crate::home::{Checked, Home, Link, Reader};
+use crate::kernel_updater::{self, InstalledKernel, KernelUpdateStatus, KernelUpdaterConfigInput};
 use crate::model::{EnvFilter, EnvInput, Environment, Proxy, ProxyInput};
 use crate::overview::Overview;
 use crate::process::{self, Kernel};
+use crate::proxy_pool::{self, ProxySubscription, ProxySubscriptionInput, SubscriptionPullResult};
+use crate::rpa::{self, RpaFlow, RpaFlowInput, RpaRunReport, RpaSchedule, RpaScheduleInput};
 use crate::secrets::{SecretStore, proxy_key};
 use crate::store::{Store, now_ms};
+use crate::sync::{self, SyncController, SyncStatus, TileOptions};
 use crate::upstream::{Upstream, default_tls};
+use crate::vault::{self, AccountEntry, AccountInput, TotpCode};
 use crate::{Error, ProxyError, Result};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -73,6 +82,7 @@ pub struct Manager {
     closing: AtomicBool,
     /// 环境首页。异常退出后保留，恢复的标签页才能打开。需要同时拿两把锁时，先 `slots` 后 `homes`。
     homes: Mutex<HashMap<String, Home>>,
+    sync: Arc<SyncController>,
     changes: broadcast::Sender<String>,
     /// 持有期间，另一个主控打不开同一份数据。
     _lock: File,
@@ -116,6 +126,7 @@ impl Manager {
             slots: Mutex::default(),
             closing: AtomicBool::new(false),
             homes: Mutex::default(),
+            sync: Arc::new(SyncController::default()),
             changes: broadcast::channel(256).0,
             _lock: lock,
         };
@@ -299,6 +310,333 @@ impl Manager {
         self.store.set_setting(CHECK_URL_KEY, url)
     }
 
+    // ---- Pillar II: 批量/克隆/指纹重置/CSV/星标/Cookie/账号 2FA/备份 ----
+
+    pub fn batch_create_environments(&self, input: &BatchCreateInput) -> Result<Vec<Environment>> {
+        let created = bulk::batch_create(&self.store, input)?;
+        for e in &created {
+            self.changed(&e.id);
+        }
+        Ok(created)
+    }
+
+    pub fn clone_environment(&self, id: &str, new_name: Option<&str>) -> Result<Environment> {
+        let env = bulk::clone_environment(&self.store, id, new_name)?;
+        self.changed(&env.id);
+        Ok(env)
+    }
+
+    pub fn reset_environment_fingerprint(
+        &self,
+        id: &str,
+        os: Option<OsProfile>,
+    ) -> Result<Environment> {
+        let slots = self.slots();
+        self.require_stopped(&slots, id)?;
+        drop(slots);
+        let env = bulk::reset_fingerprint(&self.store, id, os)?;
+        self.changed(id);
+        Ok(env)
+    }
+
+    pub fn set_starred(&self, id: &str, starred: bool) -> Result<Environment> {
+        let env = self.store.set_starred(id, starred)?;
+        self.changed(id);
+        Ok(env)
+    }
+
+    pub fn batch_set_proxy(&self, env_ids: &[String], proxy_id: Option<&str>) -> Result<usize> {
+        let count = self.store.batch_set_proxy(env_ids, proxy_id)?;
+        for id in env_ids {
+            self.changed(id);
+        }
+        Ok(count)
+    }
+
+    pub fn batch_set_group(&self, env_ids: &[String], group_id: Option<&str>) -> Result<usize> {
+        let count = self.store.batch_set_group(env_ids, group_id)?;
+        for id in env_ids {
+            self.changed(id);
+        }
+        Ok(count)
+    }
+
+    pub fn batch_add_tags(&self, env_ids: &[String], tags: &[String]) -> Result<usize> {
+        let count = self.store.batch_add_tags(env_ids, tags)?;
+        for id in env_ids {
+            self.changed(id);
+        }
+        Ok(count)
+    }
+
+    pub fn export_environments_csv(&self) -> Result<String> {
+        bulk::export_csv(&self.store)
+    }
+
+    pub fn import_environments_csv(&self, csv_text: &str) -> Result<CsvImportReport> {
+        let report = bulk::import_csv(&self.store, csv_text)?;
+        for e in &report.created {
+            self.changed(&e.id);
+        }
+        Ok(report)
+    }
+
+    pub fn list_accounts(&self, env_id: &str) -> Result<Vec<AccountEntry>> {
+        vault::list_accounts(&self.store, self.secrets.as_ref(), env_id)
+    }
+
+    pub fn create_account(&self, env_id: &str, input: &AccountInput) -> Result<AccountEntry> {
+        vault::create_account(&self.store, self.secrets.as_ref(), env_id, input)
+    }
+
+    pub fn delete_account(&self, account_id: &str) -> Result<()> {
+        vault::delete_account(&self.store, self.secrets.as_ref(), account_id)
+    }
+
+    pub fn account_password(&self, account_id: &str) -> Result<Option<String>> {
+        vault::account_password(&self.store, self.secrets.as_ref(), account_id)
+    }
+
+    pub fn account_totp(&self, account_id: &str) -> Result<TotpCode> {
+        vault::account_totp_code(&self.store, self.secrets.as_ref(), account_id)
+    }
+
+    pub fn export_encrypted_backup(&self, passphrase: &str, dest: &Path) -> Result<BackupSummary> {
+        backup::export_encrypted(&self.store, self.secrets.as_ref(), passphrase, dest)
+    }
+
+    pub fn import_encrypted_backup(&self, passphrase: &str, src: &Path) -> Result<BackupSummary> {
+        backup::import_encrypted(&self.store, self.secrets.as_ref(), passphrase, src)
+    }
+
+    // ---- Pillar II: 代理池订阅与自动分配 ----
+
+    pub fn list_proxy_subscriptions(&self) -> Result<Vec<ProxySubscription>> {
+        proxy_pool::list_subscriptions(&self.store)
+    }
+
+    pub fn create_proxy_subscription(
+        &self,
+        input: &ProxySubscriptionInput,
+    ) -> Result<ProxySubscription> {
+        proxy_pool::create_subscription(&self.store, input)
+    }
+
+    pub fn delete_proxy_subscription(&self, id: &str) -> Result<()> {
+        proxy_pool::delete_subscription(&self.store, id)
+    }
+
+    pub async fn pull_proxy_subscription(&self, id: &str) -> Result<SubscriptionPullResult> {
+        proxy_pool::pull_subscription(&self.store, self.secrets.as_ref(), id).await
+    }
+
+    pub fn auto_assign_proxies(&self, env_ids: &[String]) -> Result<usize> {
+        let count = proxy_pool::auto_assign_proxies(&self.store, env_ids)?;
+        for id in env_ids {
+            self.changed(id);
+        }
+        Ok(count)
+    }
+
+    // ---- Pillar II: 扩展管理与内置翻译 ----
+
+    pub fn list_extensions(&self) -> Result<Vec<ExtensionItem>> {
+        extensions::list_extensions(&self.store)
+    }
+
+    pub fn import_extension_local(&self, src: &Path) -> Result<ExtensionItem> {
+        extensions::import_local(&self.store, &self.data_dir.join("extensions"), src)
+    }
+
+    pub async fn install_extension_cws(&self, id_or_url: &str) -> Result<ExtensionItem> {
+        extensions::install_from_cws(&self.store, &self.data_dir.join("extensions"), id_or_url)
+            .await
+    }
+
+    pub fn set_extension_default(&self, id: &str, enabled: bool) -> Result<ExtensionItem> {
+        extensions::set_default_enabled(&self.store, id, enabled)
+    }
+
+    pub fn delete_extension(&self, id: &str) -> Result<()> {
+        extensions::delete_extension(&self.store, id)
+    }
+
+    pub fn translator_enabled(&self) -> Result<bool> {
+        Ok(self.store.setting("builtin_translator_enabled")?.as_deref() == Some("true"))
+    }
+
+    pub fn set_translator_enabled(&self, enabled: bool) -> Result<bool> {
+        self.store
+            .set_setting("builtin_translator_enabled", if enabled { "true" } else { "false" })?;
+        Ok(enabled)
+    }
+
+    // ---- Pillar II: Cookie、批量打开网址、窗口平铺、DOM 群控与 RPA ----
+
+    fn running_cdp(&self, env_id: &str) -> Result<Arc<Cdp>> {
+        let slots = self.slots();
+        slots
+            .get(env_id)
+            .filter(|s| s.state == RunState::Running)
+            .and_then(|s| s.live.as_ref())
+            .map(|l| l.cdp.clone())
+            .ok_or_else(|| Error::Conflict("环境未在运行，请先启动环境".into()))
+    }
+
+    fn all_running_cdps(&self, filter_ids: Option<&[String]>) -> Vec<(String, Arc<Cdp>)> {
+        let slots = self.slots();
+        slots
+            .iter()
+            .filter(|(id, s)| {
+                s.state == RunState::Running
+                    && filter_ids.is_none_or(|ids| ids.iter().any(|x| x == *id))
+            })
+            .filter_map(|(id, s)| s.live.as_ref().map(|l| (id.clone(), l.cdp.clone())))
+            .collect()
+    }
+
+    pub async fn export_cookies(&self, env_id: &str) -> Result<Vec<serde_json::Value>> {
+        let cdp = self.running_cdp(env_id)?;
+        sync::export_cookies(&cdp).await
+    }
+
+    pub async fn import_cookies(
+        &self,
+        env_id: &str,
+        cookies: &[serde_json::Value],
+    ) -> Result<usize> {
+        let cdp = self.running_cdp(env_id)?;
+        sync::import_cookies(&cdp, cookies).await
+    }
+
+    pub async fn broadcast_open_url(&self, url: &str, env_ids: Option<&[String]>) -> Result<usize> {
+        let cdps: Vec<Arc<Cdp>> =
+            self.all_running_cdps(env_ids).into_iter().map(|(_, c)| c).collect();
+        sync::broadcast_open_url(&cdps, url).await
+    }
+
+    pub async fn tile_windows(
+        &self,
+        opts: &TileOptions,
+        env_ids: Option<&[String]>,
+    ) -> Result<usize> {
+        let cdps: Vec<Arc<Cdp>> =
+            self.all_running_cdps(env_ids).into_iter().map(|(_, c)| c).collect();
+        sync::tile_windows(&cdps, opts).await
+    }
+
+    pub async fn start_dom_sync(
+        &self,
+        master_env_id: &str,
+        follower_env_ids: &[String],
+    ) -> Result<SyncStatus> {
+        let master_cdp = self.running_cdp(master_env_id)?;
+        let followers: Vec<(String, Arc<Cdp>)> = follower_env_ids
+            .iter()
+            .filter(|id| id.as_str() != master_env_id)
+            .filter_map(|id| self.running_cdp(id).ok().map(|c| (id.clone(), c)))
+            .collect();
+        self.sync.start(master_env_id.to_string(), master_cdp, followers).await
+    }
+
+    pub fn stop_dom_sync(&self) -> SyncStatus {
+        self.sync.stop();
+        self.sync.status()
+    }
+
+    pub fn dom_sync_status(&self) -> SyncStatus {
+        self.sync.status()
+    }
+
+    pub fn list_rpa_flows(&self) -> Result<Vec<RpaFlow>> {
+        rpa::list_flows(&self.store)
+    }
+
+    pub fn save_rpa_flow(&self, id: Option<&str>, input: &RpaFlowInput) -> Result<RpaFlow> {
+        rpa::save_flow(&self.store, id, input)
+    }
+
+    pub fn delete_rpa_flow(&self, id: &str) -> Result<()> {
+        rpa::delete_flow(&self.store, id)
+    }
+
+    pub async fn run_rpa_flow(&self, flow_id: &str, env_id: &str) -> Result<RpaRunReport> {
+        let flow = rpa::list_flows(&self.store)?
+            .into_iter()
+            .find(|f| f.id == flow_id)
+            .ok_or(Error::NotFound("RPA 流程"))?;
+        let cdp = self.running_cdp(env_id)?;
+        rpa::run_steps_on_cdp(&cdp, &flow.id, env_id, &flow.steps).await
+    }
+
+    pub fn list_rpa_schedules(&self) -> Result<Vec<RpaSchedule>> {
+        rpa::list_schedules(&self.store)
+    }
+
+    pub fn create_rpa_schedule(&self, input: &RpaScheduleInput) -> Result<RpaSchedule> {
+        rpa::create_schedule(&self.store, input)
+    }
+
+    pub fn set_rpa_schedule_enabled(&self, id: &str, enabled: bool) -> Result<()> {
+        rpa::set_schedule_enabled(&self.store, id, enabled)
+    }
+
+    pub fn delete_rpa_schedule(&self, id: &str) -> Result<()> {
+        rpa::delete_schedule(&self.store, id)
+    }
+
+    // ---- Pillar II: 系统设置（开机自启 / 界面语言） ----
+
+    pub fn autostart_enabled(&self) -> Result<bool> {
+        autostart::is_enabled()
+    }
+
+    pub fn set_autostart_enabled(&self, enabled: bool, exe_path: &Path) -> Result<bool> {
+        autostart::set_enabled(enabled, exe_path)
+    }
+
+    pub fn ui_language(&self) -> Result<String> {
+        Ok(self.store.setting("ui_language")?.unwrap_or_else(|| "zh-CN".into()))
+    }
+
+    pub fn set_ui_language(&self, lang: &str) -> Result<String> {
+        let valid = ["zh-CN", "zh-TW", "en", "ja", "ko", "ru", "vi"];
+        if !valid.contains(&lang) {
+            return Err(Error::Invalid("不支持的界面语言代码".into()));
+        }
+        self.store.set_setting("ui_language", lang)?;
+        Ok(lang.into())
+    }
+
+    // ---- Pillar IV: 签名内核更新与多版本回退 ----
+
+    pub fn kernels_dir(&self) -> PathBuf {
+        self.data_dir.join("kernels")
+    }
+
+    pub fn set_kernel_updater_config(&self, input: &KernelUpdaterConfigInput) -> Result<()> {
+        kernel_updater::save_config(&self.store, input)
+    }
+
+    pub async fn check_kernel_update(&self) -> Result<KernelUpdateStatus> {
+        kernel_updater::check_update(&self.store, &self.kernels_dir()).await
+    }
+
+    pub async fn install_latest_kernel(&self) -> Result<InstalledKernel> {
+        let status = self.check_kernel_update().await?;
+        let latest = status.latest.ok_or_else(|| {
+            Error::Network("尚未配置内核更新清单地址或当前平台没有可安装的内核包".into())
+        })?;
+        let has_running = !self.all_running_cdps(None).is_empty();
+        kernel_updater::download_and_install(&self.store, &self.kernels_dir(), &latest, has_running)
+            .await
+    }
+
+    pub fn rollback_kernel(&self, target_id: &str) -> Result<InstalledKernel> {
+        let has_running = !self.all_running_cdps(None).is_empty();
+        kernel_updater::rollback_kernel(&self.kernels_dir(), target_id, has_running)
+    }
+
     // ---- AI 侧栏 ----
 
     pub fn ai_config(&self) -> Result<AiConfigView> {
@@ -416,16 +754,29 @@ impl Manager {
 
         let proxy = env.input.proxy_id.as_deref().map(|id| self.store.proxy(id)).transpose()?;
         let mut exit_country = proxy.as_ref().and_then(|p| p.last_exit_country.clone());
+        let mut exit_ip = proxy.as_ref().and_then(|p| p.last_exit_ip.clone());
         let (forwarder, link) = match &proxy {
             Some(proxy) => {
                 let forwarder = Arc::new(self.forward_saved(proxy).await?);
-                // 检测可能要等十几秒，退出应用时不等它。
-                let result = tokio::select! {
-                    checked = self.check_exit(proxy, &forwarder) => checked?,
-                    _ = cancel.notified() => {
-                        return Err(Error::Conflict("启动已取消".into()));
+                // 检测可能要等十几秒，退出应用时不等它；偶发抖动自动重试一次。
+                let mut attempt = 0;
+                let result = loop {
+                    attempt += 1;
+                    let res = tokio::select! {
+                        checked = self.check_exit(proxy, &forwarder) => checked,
+                        _ = cancel.notified() => {
+                            return Err(Error::Conflict("启动已取消".into()));
+                        }
+                    };
+                    match res {
+                        Ok(ok) => break ok,
+                        Err(_) if attempt < 2 => {
+                            tokio::time::sleep(Duration::from_millis(600)).await;
+                        }
+                        Err(err) => return Err(err),
                     }
                 };
+                exit_ip = Some(result.ip.clone());
                 if result.country.is_some() {
                     exit_country = result.country.clone();
                 }
@@ -446,7 +797,7 @@ impl Manager {
             .filter(|fp| fp.enabled)
             .map(|fp| fp.resolved_for_launch(exit_country.as_deref()));
         let fp_path = if let Some(fp) = &active_fp {
-            Some(write_fingerprint_file(&dir, fp)?)
+            Some(write_fingerprint_file(&dir, fp, exit_ip.as_deref(), exit_country.as_deref())?)
         } else {
             let stale = dir.join("bottreas_fingerprint.json");
             if stale.exists() {
@@ -477,11 +828,18 @@ impl Manager {
             (home_url.map_or(FirstPage::NewTab, FirstPage::Url), true)
         };
 
-        let ai_ext_dir = if ai_enabled && let Some(bridge) = self.homes().get(id).map(Home::url) {
-            Some(ai::write_extension(&dir, &bridge, &env.input.name)?)
-        } else {
-            None
-        };
+        let mut extension_dirs: Vec<PathBuf> = Vec::new();
+        let bridge_url = self.homes().get(id).map(Home::url);
+        if ai_enabled && let Some(bridge) = &bridge_url {
+            extension_dirs.push(ai::write_extension(&dir, bridge, &env.input.name)?);
+        }
+        let extra_exts = extensions::resolve_env_extension_dirs(
+            &self.store,
+            &env.input.extensions,
+            &dir,
+            bridge_url.as_deref(),
+        )?;
+        extension_dirs.extend(extra_exts);
 
         let port = forwarder.as_ref().map(|f| f.port());
         let args = arguments(
@@ -491,7 +849,7 @@ impl Manager {
             first_page,
             &kernel.extra_args,
             active_fp.as_ref().zip(fp_path.as_deref()),
-            ai_ext_dir.as_deref(),
+            &extension_dirs,
         );
         let (mut child, cdp) = process::spawn(kernel, &dir, &args)?;
         let pid = child.id().ok_or_else(|| Error::Browser("浏览器启动后立即退出".into()))?;
@@ -766,11 +1124,21 @@ enum FirstPage {
     NewTab,
 }
 
-fn write_fingerprint_file(dir: &Path, fp: &FingerprintConfig) -> Result<PathBuf> {
+fn write_fingerprint_file(
+    dir: &Path,
+    fp: &FingerprintConfig,
+    exit_ip: Option<&str>,
+    exit_country: Option<&str>,
+) -> Result<PathBuf> {
+    fp.validate()?;
+    let payload = fp.to_kernel_json(exit_ip, exit_country);
+    if !payload["version"].is_i64() || payload["seed"].as_str().is_none_or(|s| s.is_empty()) {
+        return Err(Error::Invalid("指纹档案缺少 version 或 seed，拒绝启动".into()));
+    }
     let path = dir.join("bottreas_fingerprint.json");
     let temporary = path.with_extension("json.tmp");
-    let bytes = serde_json::to_vec_pretty(fp).expect("指纹配置总能序列化为 JSON");
-    std::fs::write(&temporary, bytes)?;
+    let bytes = serde_json::to_vec_pretty(&payload).expect("指纹配置总能序列化为 JSON");
+    std::fs::write(&temporary, &bytes)?;
     std::fs::rename(&temporary, &path)?;
     Ok(path)
 }
@@ -828,7 +1196,7 @@ fn arguments(
     first_page: FirstPage,
     extra: &[String],
     fingerprint: Option<(&FingerprintConfig, &Path)>,
-    extension_dir: Option<&Path>,
+    extension_dirs: &[PathBuf],
 ) -> Vec<OsString> {
     let mut data_dir = OsString::from("--user-data-dir=");
     data_dir.push(dir);
@@ -837,6 +1205,7 @@ fn arguments(
         "--remote-debugging-pipe".into(),
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
+        "--disable-features=DnsOverHttpsUpgrade".into(),
         format!("--bottreas-env-name={}", env.input.name).into(),
         format!("--bottreas-env-color={}", env.input.color).into(),
     ];
@@ -848,6 +1217,9 @@ fn arguments(
         if let Some(lang) = fp.languages.first() {
             args.push(format!("--lang={lang}").into());
         }
+        if !fp.languages.is_empty() {
+            args.push(format!("--accept-lang={}", fp.languages.join(",")).into());
+        }
         args.push(format!("--window-size={},{}", fp.screen_width, fp.screen_height).into());
         if fp.webrtc_mode == WebRtcMode::Disabled {
             disable_webrtc = true;
@@ -857,24 +1229,41 @@ fn arguments(
         args.push(format!("--proxy-server=socks5://127.0.0.1:{port}").into());
         disable_webrtc = true;
         args.push("--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1".into());
+    } else {
+        // 直连环境显式禁用系统代理，防止 Clash/Surge 等本机代理串流。
+        args.push("--no-proxy-server".into());
     }
     if disable_webrtc {
         // 不是 --force-webrtc-ip-handling-policy：那个在完整浏览器里不起作用，UDP 会直连。
         args.push("--webrtc-ip-handling-policy=disable_non_proxied_udp".into());
     }
-    if let Some(ext_dir) = extension_dir {
+    if !extension_dirs.is_empty() {
         let mut ext_arg = OsString::from("--load-extension=");
-        ext_arg.push(ext_dir);
+        for (i, d) in extension_dirs.iter().enumerate() {
+            if i > 0 {
+                ext_arg.push(",");
+            }
+            ext_arg.push(d);
+        }
         args.push(ext_arg);
     }
     args.extend(extra.iter().map(OsString::from));
     match first_page {
-        FirstPage::Url(url) => args.push(url.into()),
+        FirstPage::Url(url) => {
+            args.push(url.into());
+            for extra_url in &env.input.extra_urls {
+                args.push(extra_url.into());
+            }
+        }
         FirstPage::Restore(url) => {
             args.push("--restore-last-session".into());
             args.extend(url.map(OsString::from));
         }
-        FirstPage::NewTab => {}
+        FirstPage::NewTab => {
+            for extra_url in &env.input.extra_urls {
+                args.push(extra_url.into());
+            }
+        }
     }
     args
 }
@@ -892,7 +1281,7 @@ mod tests {
             last_started_at: None,
             deleted_at: None,
         };
-        arguments(&env, Path::new("/data/envs/id"), proxy_port, first_page, &[], None, None)
+        arguments(&env, Path::new("/data/envs/id"), proxy_port, first_page, &[], None, &[])
             .into_iter()
             .map(|a| a.into_string().unwrap())
             .collect()
@@ -902,7 +1291,8 @@ mod tests {
     fn direct_environment_has_no_proxy_flags() {
         let args = args(None, FirstPage::Url("https://example.com/".into()));
         assert!(args.contains(&"--user-data-dir=/data/envs/id".into()));
-        assert!(!args.iter().any(|a| a.contains("proxy") || a.contains("resolver")));
+        assert!(args.contains(&"--no-proxy-server".into()));
+        assert!(!args.iter().any(|a| a.starts_with("--proxy-server=") || a.contains("resolver")));
         assert_eq!(args.last().unwrap(), "https://example.com/");
     }
 

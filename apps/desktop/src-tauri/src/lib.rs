@@ -57,7 +57,8 @@ fn start<R: Runtime>(app: &App<R>) -> Result<(), Box<dyn std::error::Error>> {
     app.handle().plugin(log_plugin(&log_dir))?;
 
     let secrets: Arc<dyn SecretStore> = Arc::new(KeyringStore::new(ID));
-    let config = Config { data_dir, kernel: kernel::find(), secrets: secrets.clone() };
+    let kernel = kernel::find(&data_dir);
+    let config = Config { data_dir, kernel, secrets: secrets.clone() };
     let manager = Manager::open(config)?;
     log::info!("已启动，内核：{}", manager.kernel().map_or("缺失", |k| &k.version));
 
@@ -129,6 +130,38 @@ fn spawn_background<R: Runtime>(app: &AppHandle<R>) {
                 Err(error) => log::warn!("清理回收站中断：{error}"),
             }
             tokio::time::sleep(PURGE_INTERVAL).await;
+        }
+    });
+
+    // RPA 后台定时调度循环（每 15 秒检查到期任务并在运行中的目标环境上执行）。
+    let sched_manager = app.state::<Desktop>().manager.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(15));
+        loop {
+            ticker.tick().await;
+            let Ok(schedules) = sched_manager.list_rpa_schedules() else { continue };
+            let now = now_ms();
+            for s in schedules {
+                if !s.enabled {
+                    continue;
+                }
+                let due =
+                    s.last_run_at.is_none_or(|last| now - last >= (s.interval_secs as i64) * 1000);
+                if !due {
+                    continue;
+                }
+                let mut ok_count = 0usize;
+                let mut err_count = 0usize;
+                for env_id in &s.env_ids {
+                    match sched_manager.run_rpa_flow(&s.flow_id, env_id).await {
+                        Ok(r) if r.ok => ok_count += 1,
+                        _ => err_count += 1,
+                    }
+                }
+                let status = format!("ok:{ok_count},err:{err_count}");
+                let _ =
+                    bottreas_core::rpa::record_schedule_run(&sched_manager.store, &s.id, &status);
+            }
         }
     });
 }

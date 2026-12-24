@@ -5,6 +5,7 @@ import { checkEnvInput } from "../../platform/validate";
 import { useActions, useAppState, useBackend } from "../../state/context";
 import { Dialog, DialogForm, Field, focusField, Notice } from "../../ui/components";
 import { toast } from "../../ui/toast";
+import { EnvVaultPanel } from "./EnvVaultPanel";
 import { FingerprintSection } from "./FingerprintSection";
 import { OverviewPanel } from "./OverviewPanel";
 import { TagInput } from "./TagInput";
@@ -43,6 +44,9 @@ export function EnvDialog({
     note: env?.note ?? "",
     proxy_id: env?.proxy_id ?? null,
     start_url: env?.start_url ?? null,
+    extra_urls: env?.extra_urls ?? [],
+    starred: env?.starred ?? false,
+    extensions: env?.extensions ?? [],
     tags: env?.tags ?? [],
     fingerprint: env?.fingerprint ?? null,
   }));
@@ -234,6 +238,7 @@ export function EnvDialog({
           value={input.fingerprint ?? null}
           onChange={(fingerprint) => change({ fingerprint })}
         />
+        {env ? <EnvVaultPanel env={env} onClose={onClose} /> : null}
       </DialogForm>
     </Dialog>
   );
