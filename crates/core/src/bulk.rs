@@ -36,8 +36,8 @@ pub struct CsvImportReport {
 }
 
 pub const CSV_TEMPLATE: &str = "name,group,proxy,start_url,os,tags,note\n\
-美区一号店,美区,,https://example.com,windows11,\"美区;主力\",示例备注\n\
-欧洲二号店,欧洲,,https://example.org,macos_arm,\"欧洲\",Mac 指纹示例\n";
+工作环境-1,北美,,https://example.com,windows11,\"北美;常用\",通用 Windows 指纹示例\n\
+工作环境-2,欧洲,,https://example.org,macos_arm,\"欧洲\",通用 macOS 指纹示例\n";
 
 pub fn batch_create(store: &Store, input: &BatchCreateInput) -> Result<Vec<Environment>> {
     if input.prefix.trim().is_empty() {

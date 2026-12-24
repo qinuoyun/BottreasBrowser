@@ -39,6 +39,13 @@ async function init() {
       if (!info.has_api_key && !info.base_url.includes("127.0.0.1") && !info.base_url.includes("localhost")) {
         appendMessage("system", "尚未在主控「设置 → AI 侧栏」配置 API Key，配置后即可对话。");
       }
+      const mcpResp = await fetch(`${bridgeUrl}/ai/mcp-tools`).catch(() => null);
+      if (mcpResp?.ok) {
+        const { tools } = await mcpResp.json();
+        if (Array.isArray(tools) && tools.length > 0) {
+          appendMessage("system", `已挂载通用 MCP 工具 ${tools.length} 项：${tools.map((t) => `${t.server_name}/${t.name}`).slice(0, 6).join("、")}`);
+        }
+      }
     }
   } catch (err) {
     appendMessage("error", `无法连接 Bottreas 主控 AI 桥接：${err.message}`);
@@ -138,6 +145,12 @@ async function callAi(messages, signal) {
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
     throw new Error(data.message || data.error?.message || `HTTP ${resp.status}`);
+  }
+  if (Array.isArray(data.tool_traces) && data.tool_traces.length > 0) {
+    const summary = data.tool_traces
+      .map((t) => `${t.server_name}/${t.tool_name}${t.is_error ? "(失败)" : ""}`)
+      .join(" → ");
+    appendMessage("system", `已调用 MCP 工具：${summary}`);
   }
   return data.content;
 }

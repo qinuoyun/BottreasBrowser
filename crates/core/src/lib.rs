@@ -11,6 +11,7 @@ pub mod forwarder;
 pub mod home;
 pub mod kernel_updater;
 pub mod manager;
+pub mod mcp;
 pub mod model;
 pub mod overview;
 pub mod process;

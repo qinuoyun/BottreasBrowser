@@ -109,9 +109,18 @@ pub struct ChatRequest {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct ToolCallTrace {
+    pub server_name: String,
+    pub tool_name: String,
+    pub is_error: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct ChatReply {
     pub content: String,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_traces: Vec<ToolCallTrace>,
 }
 
 pub fn load_config(store: &Store, secrets: &dyn SecretStore) -> Result<AiConfigView> {
@@ -217,7 +226,143 @@ pub async fn complete(
         .ok_or_else(|| Error::Network("模型响应中缺少 choices[0].message.content".into()))?
         .to_string();
     let returned_model = body["model"].as_str().unwrap_or(model).to_string();
-    Ok(ChatReply { content, model: returned_model })
+    Ok(ChatReply { content, model: returned_model, tool_traces: vec![] })
+}
+
+/// 结合所有已启用的通用 MCP Server 工具执行带 Function Calling 循环的对话。
+pub async fn complete_with_mcp(
+    store: &Store,
+    secrets: &dyn SecretStore,
+    base_url: &str,
+    model: &str,
+    api_key: Option<&str>,
+    system_prompt: &str,
+    req: &ChatRequest,
+) -> Result<ChatReply> {
+    if req.messages.is_empty() {
+        return Err(Error::Invalid("消息列表不能为空".into()));
+    }
+    let mcp_tools = crate::mcp::list_enabled_tools(store, secrets).await.unwrap_or_default();
+    if mcp_tools.is_empty() {
+        return complete(base_url, model, api_key, system_prompt, req).await;
+    }
+
+    let client = Client::builder()
+        .timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|e| Error::Network(format!("初始化 HTTP 客户端失败：{e}")))?;
+
+    let mut messages = Vec::with_capacity(req.messages.len() + 1);
+    if !system_prompt.trim().is_empty() {
+        messages.push(json!({"role": "system", "content": system_prompt.trim()}));
+    }
+    for msg in &req.messages {
+        if matches!(msg.role.as_str(), "user" | "assistant" | "system") {
+            messages.push(json!({"role": msg.role, "content": msg.content}));
+        }
+    }
+
+    let mut tool_map = std::collections::HashMap::new();
+    let mut openai_tools = Vec::with_capacity(mcp_tools.len());
+    for (idx, t) in mcp_tools.iter().enumerate() {
+        let fn_name = crate::mcp::openai_tool_name(idx, &t.name);
+        tool_map.insert(fn_name.clone(), t.clone());
+        openai_tools.push(json!({
+            "type": "function",
+            "function": {
+                "name": fn_name,
+                "description": format!("[MCP:{}] {}", t.server_name, t.description),
+                "parameters": t.input_schema,
+            }
+        }));
+    }
+
+    let mut traces = Vec::new();
+    for _round in 0..6 {
+        let mut payload = json!({
+            "model": model.trim(),
+            "messages": messages,
+            "tools": openai_tools,
+            "stream": false,
+        });
+        if let Some(t) = req.temperature {
+            payload["temperature"] = json!(t);
+        }
+        if let Some(m) = req.max_tokens {
+            payload["max_tokens"] = json!(m);
+        }
+        let mut http_req = client.post(endpoint_url(base_url)).json(&payload);
+        if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
+            http_req = http_req.bearer_auth(key);
+        }
+        let resp =
+            http_req.send().await.map_err(|e| Error::Network(format!("请求模型接口失败：{e}")))?;
+        let status = resp.status();
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|e| Error::Network(format!("模型返回格式异常（HTTP {status}）：{e}")))?;
+        if !status.is_success() {
+            let msg = body["error"]["message"]
+                .as_str()
+                .or_else(|| body["message"].as_str())
+                .unwrap_or("上游模型返回错误");
+            return Err(Error::Network(format!("模型接口返回 {status}：{msg}")));
+        }
+
+        let msg_obj = &body["choices"][0]["message"];
+        let returned_model = body["model"].as_str().unwrap_or(model).to_string();
+        let tool_calls = msg_obj["tool_calls"].as_array().cloned().unwrap_or_default();
+        if tool_calls.is_empty() {
+            let content = msg_obj["content"].as_str().unwrap_or("").to_string();
+            return Ok(ChatReply { content, model: returned_model, tool_traces: traces });
+        }
+
+        messages.push(msg_obj.clone());
+        for tc in tool_calls {
+            let call_id = tc["id"].as_str().unwrap_or("call").to_string();
+            let fn_name = tc["function"]["name"].as_str().unwrap_or("");
+            let args_str = tc["function"]["arguments"].as_str().unwrap_or("{}");
+            let args_val: Value = serde_json::from_str(args_str).unwrap_or_else(|_| json!({}));
+            let tool_output = if let Some(target) = tool_map.get(fn_name) {
+                match crate::mcp::call_tool(
+                    store,
+                    secrets,
+                    &target.server_id,
+                    &target.name,
+                    args_val,
+                )
+                .await
+                {
+                    Ok(res) => {
+                        traces.push(ToolCallTrace {
+                            server_name: target.server_name.clone(),
+                            tool_name: target.name.clone(),
+                            is_error: res.is_error,
+                        });
+                        res.content
+                    }
+                    Err(e) => {
+                        traces.push(ToolCallTrace {
+                            server_name: target.server_name.clone(),
+                            tool_name: target.name.clone(),
+                            is_error: true,
+                        });
+                        format!("MCP 工具调用失败：{e}")
+                    }
+                }
+            } else {
+                format!("未知工具：{fn_name}")
+            };
+            messages.push(json!({
+                "role": "tool",
+                "tool_call_id": call_id,
+                "content": tool_output,
+            }));
+        }
+    }
+
+    Err(Error::Network("MCP 工具调用超过最大轮次（6 轮）".into()))
 }
 
 /// 测试尚未保存的 AI 配置连通性（不落库、不改钥匙串）。

@@ -9,6 +9,7 @@ import { toast } from "../../ui/toast";
 import { AiSettings } from "./AiSettings";
 import { ApiSettings } from "./ApiSettings";
 import { KernelSettings } from "./KernelSettings";
+import { McpSettings } from "./McpSettings";
 
 const THEMES: [ThemeChoice, string][] = [
   ["system", "跟随系统"],
@@ -86,6 +87,7 @@ export function SettingsView() {
       {loadError ? <Notice>{loadError}</Notice> : null}
       <KernelSettings />
       <AiSettings />
+      <McpSettings />
       <ApiSettings />
       {settings ? <CheckService settings={settings} onChange={setSettings} /> : null}
       <section className="card settings" aria-labelledby="settings-theme">

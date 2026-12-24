@@ -344,6 +344,66 @@ export interface AiTestResult {
   reply: string;
 }
 
+export type McpTransport = "stdio" | "http";
+
+export interface McpServer {
+  id: string;
+  name: string;
+  transport: McpTransport;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  url: string;
+  enabled: boolean;
+  has_auth_token: boolean;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface McpServerInput {
+  name: string;
+  transport: McpTransport;
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  url?: string;
+  enabled?: boolean;
+  auth_token?: string | null;
+}
+
+export interface McpTool {
+  server_id: string;
+  server_name: string;
+  name: string;
+  description: string;
+  input_schema: unknown;
+}
+
+export interface McpResource {
+  uri: string;
+  name: string;
+  description: string | null;
+  mime_type: string | null;
+}
+
+export interface McpDiscoveryResult {
+  server_id: string;
+  server_info_name: string;
+  server_info_version: string;
+  protocol_version: string;
+  latency_ms: number;
+  tools: McpTool[];
+  resources: McpResource[];
+}
+
+export interface McpToolCallResult {
+  server_id: string;
+  tool_name: string;
+  is_error: boolean;
+  content: string;
+  raw: unknown;
+}
+
 export interface KernelStatus {
   state: "ready" | "missing" | "corrupt";
   version: string | null;
@@ -455,6 +515,13 @@ export interface Backend {
   aiConfig(): Promise<AiConfigView>;
   setAiConfig(input: AiConfigInput): Promise<AiConfigView>;
   testAiConfig(input: AiConfigInput): Promise<AiTestResult>;
+  listMcpServers(): Promise<McpServer[]>;
+  saveMcpServer(id: string | null, input: McpServerInput): Promise<McpServer>;
+  toggleMcpServer(id: string, enabled: boolean): Promise<McpServer>;
+  deleteMcpServer(id: string): Promise<void>;
+  discoverMcpServer(id: string): Promise<McpDiscoveryResult>;
+  callMcpTool(server: string, name: string, argumentsObj: Record<string, unknown>): Promise<McpToolCallResult>;
+  listMcpTools(): Promise<McpTool[]>;
   kernelStatus(): Promise<KernelStatus>;
   checkKernelUpdate(): Promise<KernelStatus>;
   installKernel(): Promise<KernelStatus>;

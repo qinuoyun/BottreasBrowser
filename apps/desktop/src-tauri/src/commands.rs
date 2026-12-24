@@ -18,6 +18,9 @@ use bottreas_core::kernel_updater::{
     InstalledKernel, KernelUpdateStatus, KernelUpdaterConfigInput,
 };
 use bottreas_core::manager::{EnvView, Manager};
+use bottreas_core::mcp::{
+    McpDiscoveryResult, McpServer, McpServerInput, McpTool, McpToolCallResult,
+};
 use bottreas_core::model::{EnvFilter, EnvInput, Environment, Group, Proxy, ProxyInput};
 use bottreas_core::overview::Overview;
 use bottreas_core::proxy_pool::{
@@ -134,6 +137,13 @@ pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'stat
         ai_config_get,
         ai_config_set,
         ai_config_test,
+        mcp_server_list,
+        mcp_server_save,
+        mcp_server_toggle,
+        mcp_server_delete,
+        mcp_server_discover,
+        mcp_tool_call,
+        mcp_tools_list,
         kernel_status,
         kernel_check_update,
         kernel_install,
@@ -606,6 +616,52 @@ fn ai_config_set(app: State<'_, Desktop>, input: AiConfigInput) -> Reply<AiConfi
 #[command(async)]
 async fn ai_config_test(app: State<'_, Desktop>, input: AiConfigInput) -> Reply<AiTestResult> {
     Ok(app.manager.test_ai_config(&input).await?)
+}
+
+// ---- 通用 MCP Client ----
+
+#[command(async)]
+fn mcp_server_list(app: State<'_, Desktop>) -> Reply<Vec<McpServer>> {
+    Ok(app.manager.list_mcp_servers()?)
+}
+
+#[command(async)]
+fn mcp_server_save(
+    app: State<'_, Desktop>,
+    id: Option<&str>,
+    input: McpServerInput,
+) -> Reply<McpServer> {
+    Ok(app.manager.save_mcp_server(id, &input)?)
+}
+
+#[command(async)]
+fn mcp_server_toggle(app: State<'_, Desktop>, id: &str, enabled: bool) -> Reply<McpServer> {
+    Ok(app.manager.set_mcp_server_enabled(id, enabled)?)
+}
+
+#[command(async)]
+fn mcp_server_delete(app: State<'_, Desktop>, id: &str) -> Reply {
+    Ok(app.manager.delete_mcp_server(id)?)
+}
+
+#[command(async)]
+async fn mcp_server_discover(app: State<'_, Desktop>, id: &str) -> Reply<McpDiscoveryResult> {
+    Ok(app.manager.discover_mcp_server(id).await?)
+}
+
+#[command(async)]
+async fn mcp_tool_call(
+    app: State<'_, Desktop>,
+    server: &str,
+    name: &str,
+    arguments: Value,
+) -> Reply<McpToolCallResult> {
+    Ok(app.manager.call_mcp_tool(server, name, arguments).await?)
+}
+
+#[command(async)]
+async fn mcp_tools_list(app: State<'_, Desktop>) -> Reply<Vec<McpTool>> {
+    Ok(app.manager.list_enabled_mcp_tools().await?)
 }
 
 // ---- 内核（签名清单校验、限速下载、原子冷切换与多版本回退） ----

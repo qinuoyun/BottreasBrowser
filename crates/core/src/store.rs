@@ -16,6 +16,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/2-overview.sql"),
     include_str!("migrations/3-fingerprint.sql"),
     include_str!("migrations/4-pillar2.sql"),
+    include_str!("migrations/5-mcp.sql"),
 ];
 
 const ENV_COLUMNS: &str = "id, name, color, group_id, note, proxy_id, start_url, kernel_major, \

@@ -24,6 +24,7 @@ use crate::fingerprint::{FingerprintConfig, OsProfile, WebRtcMode};
 use crate::forwarder::Forwarder;
 use crate::home::{Checked, Home, Link, Reader};
 use crate::kernel_updater::{self, InstalledKernel, KernelUpdateStatus, KernelUpdaterConfigInput};
+use crate::mcp::{self, McpDiscoveryResult, McpServer, McpServerInput, McpTool, McpToolCallResult};
 use crate::model::{EnvFilter, EnvInput, Environment, Proxy, ProxyInput};
 use crate::overview::Overview;
 use crate::process::{self, Kernel};
@@ -657,7 +658,51 @@ impl Manager {
             return Err(Error::Conflict("AI 侧栏未开启，请在主控设置中开启".into()));
         }
         let api_key = self.secrets.get(ai::AI_API_KEY_SECRET)?;
-        ai::complete(&cfg.base_url, &cfg.model, api_key.as_deref(), &cfg.system_prompt, req).await
+        ai::complete_with_mcp(
+            &self.store,
+            self.secrets.as_ref(),
+            &cfg.base_url,
+            &cfg.model,
+            api_key.as_deref(),
+            &cfg.system_prompt,
+            req,
+        )
+        .await
+    }
+
+    // ---- 通用 MCP Client ----
+
+    pub fn list_mcp_servers(&self) -> Result<Vec<McpServer>> {
+        mcp::list_servers(&self.store, self.secrets.as_ref())
+    }
+
+    pub fn save_mcp_server(&self, id: Option<&str>, input: &McpServerInput) -> Result<McpServer> {
+        mcp::save_server(&self.store, self.secrets.as_ref(), id, input)
+    }
+
+    pub fn set_mcp_server_enabled(&self, id: &str, enabled: bool) -> Result<McpServer> {
+        mcp::set_server_enabled(&self.store, self.secrets.as_ref(), id, enabled)
+    }
+
+    pub fn delete_mcp_server(&self, id: &str) -> Result<()> {
+        mcp::delete_server(&self.store, self.secrets.as_ref(), id)
+    }
+
+    pub async fn discover_mcp_server(&self, id: &str) -> Result<McpDiscoveryResult> {
+        mcp::discover_server(&self.store, self.secrets.as_ref(), id).await
+    }
+
+    pub async fn call_mcp_tool(
+        &self,
+        server_id: &str,
+        tool_name: &str,
+        arguments: serde_json::Value,
+    ) -> Result<McpToolCallResult> {
+        mcp::call_tool(&self.store, self.secrets.as_ref(), server_id, tool_name, arguments).await
+    }
+
+    pub async fn list_enabled_mcp_tools(&self) -> Result<Vec<McpTool>> {
+        mcp::list_enabled_tools(&self.store, self.secrets.as_ref()).await
     }
 
     async fn forward_saved(&self, proxy: &Proxy) -> Result<Forwarder> {

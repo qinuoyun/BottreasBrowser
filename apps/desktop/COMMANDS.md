@@ -179,6 +179,18 @@ interface Settings { check_url: string; default_check_url: string; log_dir: stri
 | `ai_config_set` | `input: AiConfigInput` | `AiConfigView` | 保存配置，API Key 仅写系统钥匙串 | `invalid`、`secret` |
 | `ai_config_test` | `input: AiConfigInput` | `AiTestResult` | 测试尚未保存的模型连通性 | `invalid`、`network`、`secret` |
 
+## 通用 MCP Client
+
+| 命令 | 参数 | 返回 | 说明 | 可能的错误 |
+|---|---|---|---|---|
+| `mcp_server_list` | 无 | `McpServer[]` | 列出已配置的通用 MCP 服务（stdio / http，不含明文令牌） | `secret` |
+| `mcp_server_save` | `id`、`input: McpServerInput` | `McpServer` | 新增或修改 MCP 服务，鉴权令牌仅存系统钥匙串 | `invalid`、`not_found`、`secret` |
+| `mcp_server_toggle` | `id`、`enabled` | `McpServer` | 启用或停用指定 MCP 服务 | `not_found` |
+| `mcp_server_delete` | `id` | `null` | 删除 MCP 服务及其钥匙串令牌 | `not_found` |
+| `mcp_server_discover` | `id` | `McpDiscoveryResult` | 握手并发现目标 MCP 服务的工具与资源 | `not_found`、`network` |
+| `mcp_tool_call` | `server`、`name`、`arguments` | `McpToolCallResult` | 调用指定 MCP 服务的任意工具 | `not_found`、`network` |
+| `mcp_tools_list` | 无 | `McpTool[]` | 聚合所有已启用 MCP 服务的工具列表 | `network` |
+
 ```ts
 interface ApiStatus { enabled: boolean; port: number; error: { code: string; message: string } | null }
 ```

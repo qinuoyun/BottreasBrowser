@@ -460,3 +460,90 @@ pub async fn sync_start(State(api): State<Api>, body: Bytes) -> Reply {
 pub async fn sync_stop(State(api): State<Api>) -> Reply {
     Ok(Json(json!(api.manager.stop_dom_sync())))
 }
+
+// ---- 通用 MCP Client 与标准 OpenAPI 3.1 自描述 ----
+
+pub async fn openapi_spec(State(api): State<Api>) -> Reply {
+    Ok(Json(json!({
+        "openapi": "3.1.0",
+        "info": {
+            "title": "Bottreas Browser Local Open API",
+            "version": env!("CARGO_PKG_VERSION"),
+            "description": "纯粹通用防关联指纹浏览器标准本机开放接口（127.0.0.1 Bearer Token + 票据式无痕 CDP WebSocket + 通用 MCP Client）"
+        },
+        "servers": [{ "url": format!("http://127.0.0.1:{}", api.port) }],
+        "components": {
+            "securitySchemes": {
+                "bearerAuth": { "type": "http", "scheme": "bearer" }
+            }
+        },
+        "security": [{ "bearerAuth": [] }],
+        "paths": {
+            "/v1/environments": { "get": { "summary": "列出环境" }, "post": { "summary": "创建环境" } },
+            "/v1/environments/{id}": { "get": { "summary": "查询环境" }, "patch": { "summary": "更新环境" }, "delete": { "summary": "移入回收站" } },
+            "/v1/environments/{id}/start": { "post": { "summary": "启动环境并返回无痕 CDP WebSocket 票据地址" } },
+            "/v1/environments/{id}/stop": { "post": { "summary": "停止环境" } },
+            "/v1/environments/{id}/cdp": { "get": { "summary": "无痕 CDP WebSocket 代理（query: ticket）" } },
+            "/v1/environments/{id}/cookies": { "get": { "summary": "导出 Cookie" }, "post": { "summary": "导入 Cookie" } },
+            "/v1/environments/{id}/accounts": { "get": { "summary": "列出账号" }, "post": { "summary": "保存账号与 2FA" } },
+            "/v1/proxies": { "get": { "summary": "列出代理" }, "post": { "summary": "创建代理" } },
+            "/v1/fingerprint/templates": { "get": { "summary": "内置跨平台指纹模板" } },
+            "/v1/fingerprint/generate": { "post": { "summary": "按系统生成自洽指纹" } },
+            "/v1/fingerprint/validate": { "post": { "summary": "校验指纹自洽性" } },
+            "/v1/extensions": { "get": { "summary": "列出已安装扩展" } },
+            "/v1/rpa/flows": { "get": { "summary": "列出 RPA 流程" }, "post": { "summary": "创建 RPA 流程" } },
+            "/v1/windows/tile": { "post": { "summary": "一键平铺运行中窗口" } },
+            "/v1/sync/status": { "get": { "summary": "查询 DOM 群控状态" } },
+            "/v1/mcp/servers": { "get": { "summary": "列出通用 MCP 服务" }, "post": { "summary": "注册通用 MCP 服务（stdio / http）" } },
+            "/v1/mcp/servers/{id}/discover": { "post": { "summary": "握手并发现 MCP 工具与资源" } },
+            "/v1/mcp/servers/{id}/call": { "post": { "summary": "调用 MCP 工具" } },
+            "/v1/mcp/tools": { "get": { "summary": "聚合所有已启用 MCP 工具" } }
+        }
+    })))
+}
+
+pub async fn list_mcp_servers(State(api): State<Api>) -> Reply {
+    Ok(Json(json!(api.manager.list_mcp_servers()?)))
+}
+
+pub async fn create_mcp_server(State(api): State<Api>, body: Bytes) -> Reply {
+    let input: bottreas_core::mcp::McpServerInput = parse(&body)?;
+    Ok(Json(json!(api.manager.save_mcp_server(None, &input)?)))
+}
+
+pub async fn update_mcp_server(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Reply {
+    let input: bottreas_core::mcp::McpServerInput = parse(&body)?;
+    Ok(Json(json!(api.manager.save_mcp_server(Some(&id), &input)?)))
+}
+
+pub async fn delete_mcp_server(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    api.manager.delete_mcp_server(&id)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn discover_mcp_server(State(api): State<Api>, Path(id): Path<String>) -> Reply {
+    Ok(Json(json!(api.manager.discover_mcp_server(&id).await?)))
+}
+
+#[derive(Deserialize)]
+pub struct CallMcpToolBody {
+    name: String,
+    #[serde(default)]
+    arguments: Value,
+}
+
+pub async fn call_mcp_tool(State(api): State<Api>, Path(id): Path<String>, body: Bytes) -> Reply {
+    let req: CallMcpToolBody = parse(&body)?;
+    Ok(Json(json!(api.manager.call_mcp_tool(&id, &req.name, req.arguments).await?)))
+}
+
+pub async fn list_mcp_tools(State(api): State<Api>) -> Reply {
+    Ok(Json(json!(api.manager.list_enabled_mcp_tools().await?)))
+}

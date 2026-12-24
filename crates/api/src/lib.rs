@@ -142,6 +142,15 @@ fn router(api: Api) -> Router {
         .route("/v1/sync/status", get(sync_status))
         .route("/v1/sync/start", post(sync_start))
         .route("/v1/sync/stop", post(sync_stop))
+        .route("/v1/openapi.json", get(openapi_spec))
+        .route("/v1/mcp/servers", get(list_mcp_servers).post(create_mcp_server))
+        .route(
+            "/v1/mcp/servers/{id}",
+            axum::routing::patch(update_mcp_server).delete(delete_mcp_server),
+        )
+        .route("/v1/mcp/servers/{id}/discover", post(discover_mcp_server))
+        .route("/v1/mcp/servers/{id}/call", post(call_mcp_tool))
+        .route("/v1/mcp/tools", get(list_mcp_tools))
         .route("/v1/fingerprint/templates", get(list_fingerprint_templates))
         .route("/v1/fingerprint/generate", post(generate_fingerprint))
         .route("/v1/fingerprint/validate", post(validate_fingerprint))

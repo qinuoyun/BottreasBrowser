@@ -220,6 +220,9 @@ async fn serve(
         (&Method::GET, "ai/status") if ext_origin || header(header::ORIGIN).is_none() => {
             page.ai_status()
         }
+        (&Method::GET, "ai/mcp-tools") if ext_origin || header(header::ORIGIN).is_none() => {
+            page.ai_mcp_tools().await
+        }
         (&Method::POST, "ai/chat") if ext_origin => page.ai_chat(body).await,
         (&Method::POST, "check" | "report" | "ai/chat") => StatusCode::FORBIDDEN.into_response(),
         _ => StatusCode::NOT_FOUND.into_response(),
@@ -302,6 +305,20 @@ impl Page {
         };
         match manager.ai_config() {
             Ok(cfg) => json_response(json!(cfg)),
+            Err(e) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                axum::Json(json!({"code": e.code(), "message": e.to_string()})),
+            )
+                .into_response(),
+        }
+    }
+
+    async fn ai_mcp_tools(&self) -> Response {
+        let Ok(manager) = self.manager() else {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        };
+        match manager.list_enabled_mcp_tools().await {
+            Ok(tools) => json_response(json!({ "tools": tools })),
             Err(e) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 axum::Json(json!({"code": e.code(), "message": e.to_string()})),

@@ -15,6 +15,7 @@ import {
   type Group,
   type InstalledKernel,
   type KernelStatus,
+  type McpServer,
   type OsProfile,
   type Overview,
   type Proxy,
@@ -287,6 +288,7 @@ export function createMemoryBackend({
   const extensionsMap = new Map<string, ExtensionItem>();
   const rpaFlows = new Map<string, RpaFlow>();
   const rpaSchedules = new Map<string, RpaSchedule>();
+  const mcpServers = new Map<string, McpServer>();
   const cookiesMap = new Map<string, unknown[]>();
   const installedKernels: InstalledKernel[] = [
     {
@@ -771,7 +773,7 @@ export function createMemoryBackend({
     },
 
     csvTemplate: async () =>
-      "name,group,proxy,start_url,os,tags,note\n美区一号店,美区,,https://example.com,windows11,\"美区;主力\",示例备注\n",
+      "name,group,proxy,start_url,os,tags,note\n工作环境-1,北美,,https://example.com,windows11,\"美区;主力\",通用示例备注\n",
 
     exportCookies: async (id) => {
       if (stateOf(id) !== "running") throw conflict("环境未在运行，请先启动环境");
@@ -1132,6 +1134,95 @@ export function createMemoryBackend({
       await sleep(300);
       return { ok: true, latency_ms: 300, reply: "OK" };
     },
+
+    listMcpServers: async () => [...mcpServers.values()],
+
+    saveMcpServer: async (id, input) => {
+      if (!input.name.trim()) throw new BackendError("invalid", "MCP 服务名称不能为空");
+      if (input.transport === "stdio" && !input.command?.trim()) {
+        throw new BackendError("invalid", "Stdio MCP 服务必须填写启动命令");
+      }
+      if (input.transport === "http" && !isHttpUrl(input.url?.trim() ?? "")) {
+        throw new BackendError("invalid", "HTTP MCP 服务地址只支持 http 和 https");
+      }
+      const now = Date.now();
+      const prev = id ? mcpServers.get(id) : undefined;
+      const server: McpServer = {
+        id: id ?? crypto.randomUUID(),
+        name: input.name.trim(),
+        transport: input.transport,
+        command: input.command?.trim() ?? "",
+        args: input.args ?? [],
+        env: input.env ?? {},
+        url: input.url?.trim() ?? "",
+        enabled: input.enabled ?? true,
+        has_auth_token:
+          input.auth_token === undefined || input.auth_token === null
+            ? (prev?.has_auth_token ?? false)
+            : input.auth_token.trim().length > 0,
+        created_at: prev?.created_at ?? now,
+        updated_at: now,
+      };
+      mcpServers.set(server.id, server);
+      return server;
+    },
+
+    toggleMcpServer: async (id, enabled) => {
+      const s = mcpServers.get(id);
+      if (!s) throw notFound("MCP 服务");
+      const next = { ...s, enabled, updated_at: Date.now() };
+      mcpServers.set(id, next);
+      return next;
+    },
+
+    deleteMcpServer: async (id) => {
+      if (!mcpServers.delete(id)) throw notFound("MCP 服务");
+    },
+
+    discoverMcpServer: async (id) => {
+      const s = mcpServers.get(id);
+      if (!s) throw notFound("MCP 服务");
+      await sleep(150);
+      return {
+        server_id: s.id,
+        server_info_name: s.name,
+        server_info_version: "1.0.0",
+        protocol_version: "2024-11-05",
+        latency_ms: 150,
+        tools: [
+          {
+            server_id: s.id,
+            server_name: s.name,
+            name: "ping",
+            description: "演示通用 MCP 工具连通性",
+            input_schema: { type: "object", properties: {} },
+          },
+        ],
+        resources: [],
+      };
+    },
+
+    callMcpTool: async (serverId, name, argumentsObj) => {
+      if (!mcpServers.has(serverId)) throw notFound("MCP 服务");
+      return {
+        server_id: serverId,
+        tool_name: name,
+        is_error: false,
+        content: JSON.stringify({ ok: true, tool: name, arguments: argumentsObj }),
+        raw: { content: [{ type: "text", text: "ok" }] },
+      };
+    },
+
+    listMcpTools: async () =>
+      [...mcpServers.values()]
+        .filter((s) => s.enabled)
+        .map((s) => ({
+          server_id: s.id,
+          server_name: s.name,
+          name: "ping",
+          description: "演示通用 MCP 工具连通性",
+          input_schema: { type: "object", properties: {} },
+        })),
 
     kernelStatus: async () => ({ ...kernel }),
 

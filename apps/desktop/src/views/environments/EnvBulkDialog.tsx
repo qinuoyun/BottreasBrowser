@@ -10,7 +10,7 @@ export function EnvBulkDialog({ onClose }: { onClose: () => void }) {
   const groups = useAppState((state) => state.groups);
 
   const [tab, setTab] = useState<"batch" | "csv">("batch");
-  const [prefix, setPrefix] = useState("店铺");
+  const [prefix, setPrefix] = useState("环境");
   const [count, setCount] = useState("5");
   const [os, setOs] = useState<OsProfile>("windows11");
   const [groupId, setGroupId] = useState("");
