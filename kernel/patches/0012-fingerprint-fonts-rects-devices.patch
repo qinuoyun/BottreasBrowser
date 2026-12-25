@@ -16,16 +16,18 @@
 验证: 已对照 Chromium 160.0.8195.45 源码核对签名并通过 verify-patches；未编译，待统一 CI 编译后三平台实测。
 
 diff --git a/chrome/browser/ui/startup/infobar_utils.cc b/chrome/browser/ui/startup/infobar_utils.cc
-index 94d977b..27ab75d 100644
+index 94d977b..f36c560 100644
 --- a/chrome/browser/ui/startup/infobar_utils.cc
 +++ b/chrome/browser/ui/startup/infobar_utils.cc
-@@ -253,7 +253,8 @@ void AddInfoBarsIfNecessary(BrowserWindowInterface* browser,
+@@ -253,7 +253,10 @@ void AddInfoBarsIfNecessary(BrowserWindowInterface* browser,
    infobars::ContentInfoBarManager* infobar_manager =
        infobars::ContentInfoBarManager::FromWebContents(web_contents);
  
 -  if (!google_apis::HasAPIKeyConfigured()) {
-+  // Bottreas: 自编译内核不显示「缺少 Google API 密钥」横幅。
-+  if (false) {
++  // Bottreas: 自编译内核默认不显示「缺少 Google API 密钥」横幅。
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "bottreas-show-api-key-infobar") &&
++      !google_apis::HasAPIKeyConfigured()) {
      if (infobars::IsInfoBarMigrated(
              infobars::InfoBarDelegate::GOOGLE_API_KEYS_INFOBAR_DELEGATE)) {
        if (auto* manager =

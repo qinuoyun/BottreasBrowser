@@ -27,22 +27,18 @@ index 9bf9d52..23052d4 100644
    command_line->CopySwitchesFrom(browser_command_line, kCommonSwitchNames);
  
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index 563fda1..744de0d 100644
+index 563fda1..c4c5f00 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -18,7 +18,11 @@
- #include <utility>
+@@ -19,6 +19,7 @@
  #include <vector>
  
-+#include <fstream>
-+#include <sstream>
-+
  #include "base/atomicops.h"
 +#include "base/base64.h"
  #include "base/base_switches.h"
  #include "base/byte_size.h"
  #include "base/clang_profiling_buildflags.h"
-@@ -4127,6 +4131,29 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+@@ -4127,6 +4128,24 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
          renderer_cmd);
    }
  
@@ -52,16 +48,11 @@ index 563fda1..744de0d 100644
 +        [&browser_cmd]() -> std::string {
 +          base::FilePath path =
 +              browser_cmd.GetSwitchValuePath(switches::kBottreasFingerprint);
-+          std::ifstream in(path.value().c_str(), std::ios::binary);
-+          if (!in) {
-+            LOG(FATAL) << "[bottreas] 无法读取指纹档案 " << path.AsUTF8Unsafe()
-+                       << "，拒绝裸奔启动";
-+          }
-+          std::ostringstream ss;
-+          ss << in.rdbuf();
-+          std::string raw = ss.str();
-+          if (raw.empty() || raw.size() > 512 * 1024) {
-+            LOG(FATAL) << "[bottreas] 指纹档案为空或超过 512KB，拒绝裸奔启动";
++          std::string raw;
++          if (!base::ReadFileToStringWithMaxSize(path, &raw, 512 * 1024) ||
++              raw.empty()) {
++            LOG(FATAL) << "[bottreas] 无法读取指纹档案或超过 512KB："
++                       << path.AsUTF8Unsafe() << "，拒绝裸奔启动";
 +          }
 +          return base::Base64Encode(raw);
 +        }());
@@ -114,22 +105,21 @@ index 3551692..03018cc 100644
      "features.cc",
 diff --git a/third_party/blink/common/bottreas_fingerprint.cc b/third_party/blink/common/bottreas_fingerprint.cc
 new file mode 100644
-index 0000000..2a21d4c
+index 0000000..a326f29
 --- /dev/null
 +++ b/third_party/blink/common/bottreas_fingerprint.cc
-@@ -0,0 +1,316 @@
+@@ -0,0 +1,310 @@
 +// Copyright 2026 Bottreas Authors.
 +
 +#include "third_party/blink/public/common/bottreas_fingerprint.h"
 +
 +#include <algorithm>
 +#include <cctype>
-+#include <fstream>
-+#include <sstream>
 +
 +#include "base/base64.h"
 +#include "base/command_line.h"
 +#include "base/files/file_path.h"
++#include "base/files/file_util.h"
 +#include "base/json/json_reader.h"
 +#include "base/logging.h"
 +#include "base/no_destructor.h"
@@ -206,16 +196,11 @@ index 0000000..2a21d4c
 +  // 浏览器主进程直接读取 --bottreas-fingerprint=<json路径>，缺失或非法即 fail-closed 拒启。
 +  if (cmd->HasSwitch(kFingerprintSwitch)) {
 +    base::FilePath path = cmd->GetSwitchValuePath(kFingerprintSwitch);
-+    std::ifstream in(path.value().c_str(), std::ios::binary);
-+    if (!in) {
-+      LOG(FATAL) << "[bottreas] 无法读取指纹档案 " << path.AsUTF8Unsafe()
-+                 << "，拒绝裸奔启动";
-+    }
-+    std::ostringstream ss;
-+    ss << in.rdbuf();
-+    std::string raw = ss.str();
-+    if (raw.empty() || raw.size() > 512 * 1024) {
-+      LOG(FATAL) << "[bottreas] 指纹档案为空或超过 512KB，拒绝裸奔启动";
++    std::string raw;
++    if (!base::ReadFileToStringWithMaxSize(path, &raw, 512 * 1024) ||
++        raw.empty()) {
++      LOG(FATAL) << "[bottreas] 无法读取指纹档案或超过 512KB："
++                 << path.AsUTF8Unsafe() << "，拒绝裸奔启动";
 +    }
 +    std::optional<base::DictValue> dict =
 +        base::JSONReader::ReadDict(raw, base::JSON_PARSE_RFC);
@@ -448,10 +433,10 @@ index e8d6fab..aaea521 100644
      "dom_storage/session_storage_namespace_id.h",
 diff --git a/third_party/blink/public/common/bottreas_fingerprint.h b/third_party/blink/public/common/bottreas_fingerprint.h
 new file mode 100644
-index 0000000..5b0087a
+index 0000000..6244a57
 --- /dev/null
 +++ b/third_party/blink/public/common/bottreas_fingerprint.h
-@@ -0,0 +1,147 @@
+@@ -0,0 +1,150 @@
 +// Copyright 2026 Bottreas Authors.
 +// 内核级防关联指纹配置（主进程、渲染进程共用）。
 +//
@@ -470,6 +455,7 @@ index 0000000..5b0087a
 +#include <string_view>
 +#include <unordered_set>
 +
++#include "base/no_destructor.h"
 +#include "base/values.h"
 +#include "third_party/blink/public/common/common_export.h"
 +
@@ -512,6 +498,8 @@ index 0000000..5b0087a
 +  bool IsFontAllowed(std::string_view family) const;
 +
 + private:
++  friend class base::NoDestructor<BottreasFingerprint>;
++
 +  BottreasFingerprint();
 +  ~BottreasFingerprint();
 +
