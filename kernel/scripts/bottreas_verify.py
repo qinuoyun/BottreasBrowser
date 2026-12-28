@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import http.server
 import json
 import os
@@ -26,6 +27,13 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from urllib.parse import urlparse
+
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from bottreas_kernel import patches as kernel_patches  # noqa: E402
 
 for _stream in (sys.stdout, sys.stderr):
     try:
@@ -34,6 +42,229 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 STUN_MAGIC_COOKIE = 0x2112A442
+
+# 4 份真机显卡 WebGL 采样关键特征参数表（与 crates/core/src/gpu_samples.rs 严格对齐）。
+WEBGL1_REQUIRED_EXTENSIONS = (
+    "ANGLE_instanced_arrays",
+    "EXT_texture_filter_anisotropic",
+    "OES_texture_float",
+    "WEBGL_debug_renderer_info",
+    "WEBGL_lose_context",
+)
+WEBGL2_REQUIRED_EXTENSIONS = (
+    "EXT_color_buffer_float",
+    "EXT_texture_filter_anisotropic",
+    "OVR_multiview2",
+    "WEBGL_debug_renderer_info",
+    "WEBGL_lose_context",
+)
+
+GPU_WEBGL_SAMPLES: dict[str, dict[str, object]] = {
+    "amd-radeon-780m": {
+        "vendor": "Google Inc. (AMD)",
+        "renderer": "ANGLE (AMD, AMD Radeon 780M Graphics (0x00001900) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+        "params": {
+            "MAX_TEXTURE_SIZE": 16384,
+            "MAX_VERTEX_UNIFORM_VECTORS": 4096,
+            "MAX_VERTEX_UNIFORM_COMPONENTS": 16384,
+            "MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS": 212992,
+            "MAX_SAMPLES": 8,
+            "MAX_TEXTURE_MAX_ANISOTROPY_EXT": 16,
+        },
+    },
+    "intel-iris-xe": {
+        "vendor": "Google Inc. (Intel)",
+        "renderer": "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x0000A7A0) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+        "params": {
+            "MAX_TEXTURE_SIZE": 16384,
+            "MAX_VERTEX_UNIFORM_VECTORS": 4096,
+            "MAX_VERTEX_UNIFORM_COMPONENTS": 16384,
+            "MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS": 212992,
+            "MAX_SAMPLES": 16,
+            "MAX_TEXTURE_MAX_ANISOTROPY_EXT": 16,
+        },
+    },
+    "nvidia-gt-710": {
+        "vendor": "Google Inc. (NVIDIA)",
+        "renderer": "ANGLE (NVIDIA, NVIDIA GeForce GT 710 (0x0000128B) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+        "params": {
+            "MAX_TEXTURE_SIZE": 16384,
+            "MAX_VERTEX_UNIFORM_VECTORS": 4095,
+            "MAX_VERTEX_UNIFORM_COMPONENTS": 16380,
+            "MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS": 212988,
+            "MAX_SAMPLES": 8,
+            "MAX_TEXTURE_MAX_ANISOTROPY_EXT": 16,
+        },
+    },
+    "nvidia-rtx-5070": {
+        "vendor": "Google Inc. (NVIDIA)",
+        "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 5070 (0x00002F04) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+        "params": {
+            "MAX_TEXTURE_SIZE": 16384,
+            "MAX_VERTEX_UNIFORM_VECTORS": 4095,
+            "MAX_VERTEX_UNIFORM_COMPONENTS": 16380,
+            "MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS": 212988,
+            "MAX_SAMPLES": 8,
+            "MAX_TEXTURE_MAX_ANISOTROPY_EXT": 16,
+        },
+    },
+}
+
+PATCH_0015_NAME = "0015-embed-viewport.patch"
+PATCH_0015_REQUIRED_FILES = (
+    "content/public/common/content_switches.h",
+    "content/public/common/content_switches.cc",
+    "chrome/browser/bottreas_embed_viewport.h",
+    "chrome/browser/bottreas_embed_viewport.cc",
+)
+
+
+def verify_patch_catalog(patches_dir: Path | None = None) -> list[str]:
+    """校验 kernel/patches 目录完整性，并确认 0015-embed-viewport.patch 在册且结构有效。"""
+    target_dir = patches_dir or (_SCRIPTS_DIR.parent / "patches")
+    loaded = kernel_patches.load(target_dir)
+    names = [p.path.name for p in loaded]
+    patch_0015 = next((p for p in loaded if p.path.name == PATCH_0015_NAME), None)
+    if patch_0015 is None:
+        raise AssertionError(f"补丁目录缺少 {PATCH_0015_NAME}（当前列表：{names}）")
+    missing_files = [f for f in PATCH_0015_REQUIRED_FILES if f not in patch_0015.files]
+    if missing_files:
+        raise AssertionError(f"{PATCH_0015_NAME} 缺少预期改动文件：{missing_files}")
+    return names
+
+
+def sample_embed_nav_allowlist(
+    allowed_origins: list[str],
+    allowed_popup_origins: list[str] | None = None,
+    *,
+    mode: str = "allowlist_only",
+    block_address_bar: bool = True,
+    block_new_tab: bool = True,
+    block_devtools: bool = True,
+) -> dict:
+    """构造供 0015 补丁 `--bottreas-nav-allowlist=<json>` 消费的通用源站白名单策略。"""
+    return {
+        "mode": mode,
+        "block_address_bar": block_address_bar,
+        "block_new_tab": block_new_tab,
+        "block_devtools": block_devtools,
+        "allowed_origins": list(allowed_origins),
+        "allowed_popup_origins": list(allowed_popup_origins or []),
+    }
+
+
+def _default_port_for_scheme(scheme: str) -> int | None:
+    s = scheme.lower()
+    if s == "http":
+        return 80
+    if s == "https":
+        return 443
+    return None
+
+
+def _match_host_pattern(pattern: str, host: str) -> bool:
+    pat = pattern.lower()
+    target = host.lower()
+    if pat == target:
+        return True
+    if pat.startswith("*."):
+        suffix = pat[2:]
+        return len(target) > len(suffix) + 1 and target.endswith("." + suffix)
+    if "*" in pat:
+        p_labels = pat.split(".")
+        t_labels = target.split(".")
+        if len(p_labels) != len(t_labels):
+            return False
+        return all(fnmatch.fnmatchcase(tl, pl) for pl, tl in zip(p_labels, t_labels))
+    return False
+
+
+def matches_origin_pattern(pattern: str, url: str) -> bool:
+    """与 0015 补丁 `BottreasEmbedConfig::MatchesOriginPattern` 对齐的通用源站模式匹配器。"""
+    parsed = urlparse(url)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    if "://" not in pattern:
+        return False
+    pat_scheme, rest = pattern.split("://", 1)
+    if pat_scheme.lower() != scheme:
+        return False
+    authority = rest.rstrip("/")
+    pat_port = _default_port_for_scheme(pat_scheme)
+    pat_host = authority
+    if ":" in authority and "]" not in authority:
+        host_part, port_part = authority.rsplit(":", 1)
+        if not port_part.isdigit() or int(port_part) <= 0:
+            return False
+        pat_host = host_part
+        pat_port = int(port_part)
+    url_port = parsed.port or _default_port_for_scheme(scheme)
+    if pat_port != url_port:
+        return False
+    return _match_host_pattern(pat_host, parsed.hostname)
+
+
+def check_embed_nav_allowlist(policy: dict, url: str, *, is_popup: bool = False) -> bool:
+    """校验指定 URL 在 0015 补丁通用导航白名单策略下是否放行。"""
+    if policy.get("mode", "allowlist_only") == "unrestricted":
+        return True
+    lower = url.strip().lower()
+    if lower == "about:blank" or lower.startswith("chrome-extension://"):
+        return True
+    for pat in policy.get("allowed_origins", []):
+        if matches_origin_pattern(pat, url):
+            return True
+    if is_popup:
+        for pat in policy.get("allowed_popup_origins", []):
+            if matches_origin_pattern(pat, url):
+                return True
+    return False
+
+
+def verify_webgl_gpu_sample(observed: dict, sample_id: str) -> None:
+    """断言浏览器返回的 WebGL 参数与扩展白名单匹配指定的真机显卡采样。"""
+    if sample_id not in GPU_WEBGL_SAMPLES:
+        raise AssertionError(f"未知的显卡采样 ID：{sample_id}")
+    spec = GPU_WEBGL_SAMPLES[sample_id]
+    expected_params: dict[str, int] = spec["params"]  # type: ignore[assignment]
+
+    obs_params = observed.get("params")
+    if not isinstance(obs_params, dict):
+        obs_params = {
+            "MAX_TEXTURE_SIZE": observed.get("webglMaxTexture"),
+            "MAX_VERTEX_UNIFORM_VECTORS": observed.get("webglMaxVertexUniforms"),
+            "MAX_VERTEX_UNIFORM_COMPONENTS": observed.get("webglMaxVertexUniformComponents"),
+            "MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS": observed.get(
+                "webglMaxCombinedVertexUniformComponents"
+            ),
+            "MAX_SAMPLES": observed.get("webglMaxSamples"),
+            "MAX_TEXTURE_MAX_ANISOTROPY_EXT": observed.get("webglMaxAnisotropy"),
+        }
+
+    for key, expected_val in expected_params.items():
+        actual_val = obs_params.get(key)
+        if actual_val is None:
+            continue
+        if actual_val != expected_val:
+            raise AssertionError(
+                f"GPU 采样 {sample_id} 参数 {key} 不一致：期望 {expected_val}，实测 {actual_val}"
+            )
+
+    if "MAX_VERTEX_UNIFORM_VECTORS" not in obs_params or obs_params["MAX_VERTEX_UNIFORM_VECTORS"] is None:
+        raise AssertionError(f"GPU 采样 {sample_id} 缺少关键参数 MAX_VERTEX_UNIFORM_VECTORS")
+
+    exts1 = observed.get("extensions") if "extensions" in observed else observed.get("webglExts")
+    if exts1 is not None:
+        missing1 = [e for e in WEBGL1_REQUIRED_EXTENSIONS if e not in exts1]
+        if missing1:
+            raise AssertionError(f"GPU 采样 {sample_id} 缺少 WebGL1 必需扩展：{missing1}")
+
+    exts2 = observed.get("extensions2") if "extensions2" in observed else observed.get("webgl2Exts")
+    if exts2 is not None:
+        missing2 = [e for e in WEBGL2_REQUIRED_EXTENSIONS if e not in exts2]
+        if missing2:
+            raise AssertionError(f"GPU 采样 {sample_id} 缺少 WebGL2 必需扩展：{missing2}")
 
 
 def build_stun_binding_response(request: bytes, client_ip: str, client_port: int) -> bytes | None:
@@ -171,7 +402,12 @@ class NetworkAuditProxy:
         self._thread.join(timeout=2)
 
 
-def sample_profile(seed: str, fake_ip: str = "203.0.113.77") -> dict:
+def sample_profile(
+    seed: str,
+    fake_ip: str = "203.0.113.77",
+    gpu_sample: str = "nvidia-rtx-5070",
+) -> dict:
+    gpu = GPU_WEBGL_SAMPLES[gpu_sample]
     return {
         "version": 1,
         "enabled": True,
@@ -194,17 +430,17 @@ def sample_profile(seed: str, fake_ip: str = "203.0.113.77") -> dict:
             "width": 1920,
             "height": 1080,
             "availWidth": 1920,
-            "availHeight": 1040,
+            "availHeight": 1032,
             "colorDepth": 24,
         },
         "devicePixelRatio": 1.25,
         "hardware": {"cores": 12, "deviceMemory": 8},
         "webgl": {
-            "unmaskedVendor": "Google Inc. (NVIDIA)",
-            "unmaskedRenderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)",
-            "params": {"MAX_TEXTURE_SIZE": 16384, "MAX_VERTEX_UNIFORM_VECTORS": 4095},
-            "extensions": ["WEBGL_debug_renderer_info", "OES_texture_float"],
-            "extensions2": ["WEBGL_debug_renderer_info", "EXT_color_buffer_float"],
+            "unmaskedVendor": gpu["vendor"],
+            "unmaskedRenderer": gpu["renderer"],
+            "params": dict(gpu["params"]),
+            "extensions": list(WEBGL1_REQUIRED_EXTENSIONS),
+            "extensions2": list(WEBGL2_REQUIRED_EXTENSIONS),
         },
         "webgpu": {"mode": "block"},
         "fonts": {"list": ["Arial", "Segoe UI", "Times New Roman"]},
@@ -344,10 +580,22 @@ async function collect() {{
     out.webglMaxTexture = gl.getParameter(gl.MAX_TEXTURE_SIZE);
     out.webglMaxVertexUniforms = gl.getParameter(gl.MAX_VERTEX_UNIFORM_VECTORS);
     out.webglExts = gl.getSupportedExtensions();
+    const aniso = gl.getExtension("EXT_texture_filter_anisotropic");
+    out.webglMaxAnisotropy = aniso ? gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT) : null;
     gl.clearColor(0.2, 0.4, 0.6, 1.0); gl.clear(gl.COLOR_BUFFER_BIT);
     const px = new Uint8Array(64 * 64 * 4);
     gl.readPixels(0, 0, 64, 64, gl.RGBA, gl.UNSIGNED_BYTE, px);
     out.webglReadPixelsHash = await sha256Hex(px.buffer);
+  }}
+  const gl2c = document.createElement("canvas"); gl2c.width = 16; gl2c.height = 16;
+  const gl2 = gl2c.getContext("webgl2");
+  if (gl2) {{
+    out.webglMaxSamples = gl2.getParameter(gl2.MAX_SAMPLES);
+    out.webglMaxVertexUniformComponents = gl2.getParameter(gl2.MAX_VERTEX_UNIFORM_COMPONENTS);
+    out.webglMaxCombinedVertexUniformComponents = gl2.getParameter(
+      gl2.MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS
+    );
+    out.webgl2Exts = gl2.getSupportedExtensions();
   }}
 
   // WebGPU fail-closed
@@ -432,9 +680,15 @@ async function collect() {{
   }});
 
   document.title = "DONE";
-  document.body.innerText = JSON.stringify(out);
+  const payload = JSON.stringify(out);
+  document.body.innerText = payload;
+  await fetch("/result", {{ method: "POST", body: payload }}).catch(() => {{}});
 }}
-collect().catch(e => {{ document.body.innerText = JSON.stringify({{ error: String(e) }}); }});
+collect().catch(async e => {{
+  const payload = JSON.stringify({{ error: String(e) }});
+  document.body.innerText = payload;
+  await fetch("/result", {{ method: "POST", body: payload }}).catch(() => {{}});
+}});
 </script></body></html>"""
 
 
@@ -448,6 +702,7 @@ def main() -> int:
         print(f"错误：找不到内核程序 {args.binary}", file=sys.stderr)
         return 2
 
+    verify_patch_catalog()
     verify_fail_closed(args.binary)
     if args.netaudit:
         verify_network_audit(args.binary)
@@ -457,6 +712,8 @@ def main() -> int:
     stun.start()
     canary.start()
     html = build_probe_html(stun.port, canary.port).encode("utf-8")
+    result_box: dict[str, str] = {}
+    result_event = threading.Event()
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
@@ -466,10 +723,21 @@ def main() -> int:
             self.end_headers()
             self.wfile.write(html)
 
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length).decode("utf-8", errors="replace")
+            result_box["payload"] = raw
+            result_event.set()
+            self.send_response(204)
+            self.end_headers()
+
         def log_message(self, *_args):
             pass
 
-    httpd = socketserver.TCPServer(("127.0.0.1", 0), Handler)
+    class ReusableThreadingTCPServer(socketserver.ThreadingTCPServer):
+        allow_reuse_address = True
+
+    httpd = ReusableThreadingTCPServer(("127.0.0.1", 0), Handler)
     http_port = httpd.server_address[1]
     t = threading.Thread(target=httpd.serve_forever, daemon=True)
     t.start()
@@ -477,6 +745,8 @@ def main() -> int:
     try:
         results = {}
         for seed in ("seed-alpha", "seed-beta"):
+            result_box.clear()
+            result_event.clear()
             with tempfile.TemporaryDirectory() as td:
                 fp_path = Path(td) / "fp.json"
                 fp_path.write_text(json.dumps(sample_profile(seed)), encoding="utf-8")
@@ -486,22 +756,34 @@ def main() -> int:
                     "--no-first-run",
                     "--no-default-browser-check",
                     "--headless=new",
+                    "--enable-unsafe-swiftshader",
                     "--disable-features=DnsOverHttpsUpgrade",
                     "--host-resolver-rules=MAP fptest.bottreas.test 127.0.0.1",
+                    f"--unsafely-treat-insecure-origin-as-secure=http://fptest.bottreas.test:{http_port}",
                     f"--bottreas-fingerprint={fp_path}",
-                    "--virtual-time-budget=4000",
-                    "--dump-dom",
                     f"http://fptest.bottreas.test:{http_port}/",
                 ]
-                proc = subprocess.run(
-                    cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30
+                proc = subprocess.Popen(
+                    cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace"
                 )
-                body = proc.stdout
-                start = body.find("{")
-                end = body.rfind("}")
-                if start < 0 or end <= start:
-                    raise AssertionError(f"{seed} 未拿到探针 JSON 输出：{body[:300]}")
-                results[seed] = json.loads(body[start : end + 1])
+                try:
+                    if not result_event.wait(timeout=30):
+                        proc.terminate()
+                        _, err = proc.communicate(timeout=5)
+                        raise AssertionError(f"{seed} 30s 内未回传探针 JSON：{err[-400:]}")
+                finally:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                payload = result_box.get("payload", "")
+                if not payload:
+                    raise AssertionError(f"{seed} 回传探针 JSON 为空")
+                parsed = json.loads(payload)
+                if "error" in parsed:
+                    raise AssertionError(f"{seed} 探针页面异常：{parsed['error']}")
+                results[seed] = parsed
 
         a, b = results["seed-alpha"], results["seed-beta"]
         assert a["webdriver"] is False, f"webdriver 泄露: {a['webdriver']}"
@@ -511,13 +793,21 @@ def main() -> int:
         assert a["screen"]["width"] == 1920 and a["cssDeviceWidthMatch"] is True
         assert a["dpr"] == 1.25 and a["cssDprMatch"] is True
         assert a["webgpuAdapter"] is None, "WebGPU 未阻断"
-        assert a["webglMaxVertexUniforms"] == 4095
+        verify_webgl_gpu_sample(a, "nvidia-rtx-5070")
         assert a["audioStable"] and a["audioCopyMatches"]
         assert a["canvasImageDataHash"] != b["canvasImageDataHash"], "不同 seed Canvas 未区分"
         assert a["canvasDataUrlHash"] != b["canvasDataUrlHash"], "不同 seed toDataURL 未区分"
         assert a["canvasBlobHash"] != b["canvasBlobHash"], "不同 seed toBlob 未区分"
+        assert a["webglReadPixelsHash"] != b["webglReadPixelsHash"], "不同 seed WebGL readPixels 未区分"
         assert a["worker"]["offscreenHash"] != b["worker"]["offscreenHash"], "Worker OffscreenCanvas 未区分"
         assert a["audioHash"] != b["audioHash"], "不同 seed Audio 未区分"
+        assert a["rect"] != b["rect"], "不同 seed ClientRects 未区分"
+        assert any(item.get("brand") == "Google Chrome" for item in (a.get("brands") or [])), "Client Hints 缺少 Google Chrome 品牌"
+        assert a["voices"] == ["Microsoft David - English (United States)"], f"voices 不匹配: {a['voices']}"
+        assert a["mediaDevicesCount"] == 4, f"mediaDevicesCount 不匹配: {a['mediaDevicesCount']}"
+        assert a["battery"] == {"charging": True, "level": 1}, f"battery 不匹配: {a['battery']}"
+        assert a["connection"] == {"rtt": 50, "downlink": 10}, f"connection 不匹配: {a['connection']}"
+        assert a["loopbackFetchBlocked"] and a["loopbackWsBlocked"], "回环端口探测未拦截"
         assert any("203.0.113.77" in c and "typ srflx" in c for c in a["iceCandidates"]), "缺少伪造 srflx"
         assert len(stun.hits) == 0, f"WebRTC UDP 泄露到本机 STUN：{stun.hits}"
         assert canary.connections == 0, f"回环防探测被穿透：{canary.connections} 次连接"
