@@ -466,7 +466,7 @@ def sample_profile(
 
 def verify_fail_closed(binary: Path) -> None:
     """验证缺失或损坏指纹档案时内核拒绝裸奔启动。"""
-    with tempfile.TemporaryDirectory() as td:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         missing = Path(td) / "does-not-exist.json"
         proc = subprocess.run(
             [
@@ -494,7 +494,7 @@ def verify_network_audit(binary: Path, idle_secs: float = 4.0) -> list[str]:
     proxy = NetworkAuditProxy()
     proxy.start()
     try:
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             fp_path = Path(td) / "fp.json"
             fp_path.write_text(json.dumps(sample_profile("audit-seed")), encoding="utf-8")
             proc = subprocess.Popen(
@@ -747,7 +747,7 @@ def main() -> int:
         for seed in ("seed-alpha", "seed-beta"):
             result_box.clear()
             result_event.clear()
-            with tempfile.TemporaryDirectory() as td:
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
                 fp_path = Path(td) / "fp.json"
                 fp_path.write_text(json.dumps(sample_profile(seed)), encoding="utf-8")
                 cmd = [
@@ -756,6 +756,8 @@ def main() -> int:
                     "--no-first-run",
                     "--no-default-browser-check",
                     "--headless=new",
+                    "--use-gl=angle",
+                    "--use-angle=swiftshader",
                     "--enable-unsafe-swiftshader",
                     "--disable-features=DnsOverHttpsUpgrade",
                     "--host-resolver-rules=MAP fptest.bottreas.test 127.0.0.1",

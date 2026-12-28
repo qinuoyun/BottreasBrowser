@@ -252,7 +252,7 @@ def main() -> int:
     parser.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
     args = parser.parse_args()
 
-    with tempfile.TemporaryDirectory(prefix="bottreas-pkg-check-") as work_str:
+    with tempfile.TemporaryDirectory(prefix="bottreas-pkg-check-", ignore_cleanup_errors=True) as work_str:
         work = Path(work_str)
         root, checks = unpack_if_needed(args.target.resolve(), work)
         executable = find_executable(root)
