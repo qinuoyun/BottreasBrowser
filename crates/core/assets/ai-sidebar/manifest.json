@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Bottreas AI 侧栏",
   "version": "1.0.0",
-  "description": "Bottreas 浏览器内置原生 AI 侧栏：支持总结当前网页、多轮问答与网页操作。",
+  "description": "BottreasBrowser 内置原生 AI 侧栏：支持总结当前网页、多轮问答与网页操作。",
   "permissions": [
     "sidePanel",
     "tabs",

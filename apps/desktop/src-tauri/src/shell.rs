@@ -42,7 +42,7 @@ pub fn create<R: Runtime>(app: &App<R>) -> tauri::Result<()> {
             &MenuItem::with_id(app, QUIT, "退出", true, None::<&str>)?,
         ],
     )?;
-    let mut tray = TrayIconBuilder::with_id(TRAY).tooltip("Bottreas 浏览器").menu(&menu);
+    let mut tray = TrayIconBuilder::with_id(TRAY).tooltip("BottreasBrowser").menu(&menu);
     if let Some(icon) = app.default_window_icon() {
         tray = tray.icon(icon.clone());
     }
@@ -69,18 +69,18 @@ pub fn create<R: Runtime>(app: &App<R>) -> tauri::Result<()> {
 #[cfg(target_os = "macos")]
 fn app_menu<R: Runtime>(app: &App<R>) -> tauri::Result<Menu<R>> {
     use tauri::menu::{PredefinedMenuItem as Item, Submenu};
-    let quit = MenuItem::with_id(app, QUIT, "退出 Bottreas 浏览器", true, Some("CmdOrCtrl+Q"))?;
+    let quit = MenuItem::with_id(app, QUIT, "退出 BottreasBrowser", true, Some("CmdOrCtrl+Q"))?;
     Menu::with_items(
         app,
         &[
             &Submenu::with_items(
                 app,
-                "Bottreas 浏览器",
+                "BottreasBrowser",
                 true,
                 &[
-                    &Item::about(app, Some("关于 Bottreas 浏览器"), None)?,
+                    &Item::about(app, Some("关于 BottreasBrowser"), None)?,
                     &Item::separator(app)?,
-                    &Item::hide(app, Some("隐藏 Bottreas 浏览器"))?,
+                    &Item::hide(app, Some("隐藏 BottreasBrowser"))?,
                     &Item::hide_others(app, Some("隐藏其他"))?,
                     &Item::show_all(app, Some("全部显示"))?,
                     &Item::separator(app)?,
@@ -172,7 +172,7 @@ fn ask_to_quit<R: Runtime>(app: &AppHandle<R>) {
     }
     let handle = app.clone();
     dialog
-        .title("退出 Bottreas 浏览器？")
+        .title("退出 BottreasBrowser？")
         .buttons(MessageDialogButtons::OkCancelCustom("退出".into(), "取消".into()))
         .show(move |confirmed| {
             handle.state::<Quitting>().asking.store(false, Ordering::Relaxed);
@@ -191,7 +191,7 @@ fn quit<R: Runtime>(app: &AppHandle<R>) {
     }
     if let Some(tray) = app.tray_by_id(TRAY) {
         let _ = tray.set_title(Some("正在关闭…"));
-        let _ = tray.set_tooltip(Some("Bottreas 浏览器：正在关闭环境"));
+        let _ = tray.set_tooltip(Some("BottreasBrowser：正在关闭环境"));
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {

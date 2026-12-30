@@ -97,7 +97,7 @@ pub fn set_enabled(enabled: bool, exe_path: &Path) -> Result<bool> {
         }
         let exe = exe_path.to_string_lossy();
         let entry = format!(
-            "[Desktop Entry]\nType=Application\nName=Bottreas Browser\nExec=\"{exe}\"\nX-GNOME-Autostart-enabled=true\n"
+            "[Desktop Entry]\nType=Application\nName=BottreasBrowser\nExec=\"{exe}\"\nX-GNOME-Autostart-enabled=true\n"
         );
         std::fs::write(&path, entry)?;
         Ok(true)

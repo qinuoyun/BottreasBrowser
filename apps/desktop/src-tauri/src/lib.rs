@@ -1,4 +1,4 @@
-//! Bottreas 浏览器的桌面外壳：把界面接到主控核心。
+//! BottreasBrowser 的桌面外壳：把界面接到主控核心。
 
 pub mod api;
 pub mod commands;
@@ -40,7 +40,7 @@ pub fn run() {
                 let handle = app.handle().clone();
                 app.dialog()
                     .message(error.to_string())
-                    .title("Bottreas 浏览器无法启动")
+                    .title("BottreasBrowser 无法启动")
                     .show(move |_| handle.exit(1));
             }
             Ok(())

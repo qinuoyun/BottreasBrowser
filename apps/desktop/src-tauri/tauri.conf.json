@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Bottreas 浏览器",
+  "productName": "BottreasBrowser",
   "mainBinaryName": "bottreas-browser",
   "identifier": "com.bottreas.browser",
   "build": {
@@ -14,7 +14,7 @@
       {
         "label": "main",
         "create": false,
-        "title": "Bottreas 浏览器",
+        "title": "BottreasBrowser",
         "width": 1180,
         "height": 780,
         "minWidth": 720,

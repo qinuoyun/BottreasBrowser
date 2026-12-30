@@ -19,7 +19,7 @@ pub const AI_API_KEY_SECRET: &str = "ai:api_key";
 
 pub const DEFAULT_AI_BASE_URL: &str = "https://api.openai.com/v1";
 pub const DEFAULT_AI_MODEL: &str = "gpt-4o-mini";
-pub const DEFAULT_AI_SYSTEM_PROMPT: &str = "你是 Bottreas 浏览器内置的 AI 助手，请使用简洁准确的中文回答用户关于当前网页的问题或协助完成网页操作。";
+pub const DEFAULT_AI_SYSTEM_PROMPT: &str = "你是 BottreasBrowser 内置的 AI 助手，请使用简洁准确的中文回答用户关于当前网页的问题或协助完成网页操作。";
 
 const EXT_MANIFEST: &str = include_str!("../assets/ai-sidebar/manifest.json");
 const EXT_BACKGROUND: &str = include_str!("../assets/ai-sidebar/background.js");

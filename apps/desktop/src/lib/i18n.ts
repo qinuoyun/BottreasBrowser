@@ -21,7 +21,7 @@ const MESSAGES: Record<LocaleCode, Record<string, string>> = {
     "nav.automation": "自动化",
     "nav.trash": "回收站",
     "nav.settings": "设置",
-    "app.title": "Bottreas 浏览器",
+    "app.title": "BottreasBrowser",
   },
   "zh-TW": {
     "nav.environments": "環境",
@@ -31,7 +31,7 @@ const MESSAGES: Record<LocaleCode, Record<string, string>> = {
     "nav.automation": "自動化",
     "nav.trash": "資源回收筒",
     "nav.settings": "設定",
-    "app.title": "Bottreas 瀏覽器",
+    "app.title": "BottreasBrowser",
   },
   en: {
     "nav.environments": "Environments",
@@ -41,7 +41,7 @@ const MESSAGES: Record<LocaleCode, Record<string, string>> = {
     "nav.automation": "Automation",
     "nav.trash": "Trash",
     "nav.settings": "Settings",
-    "app.title": "Bottreas Browser",
+    "app.title": "BottreasBrowser",
   },
   ja: {
     "nav.environments": "環境",
@@ -51,7 +51,7 @@ const MESSAGES: Record<LocaleCode, Record<string, string>> = {
     "nav.automation": "自動化",
     "nav.trash": "ゴミ箱",
     "nav.settings": "設定",
-    "app.title": "Bottreas ブラウザ",
+    "app.title": "BottreasBrowser",
   },
   ko: {
     "nav.environments": "환경",
@@ -61,7 +61,7 @@ const MESSAGES: Record<LocaleCode, Record<string, string>> = {
     "nav.automation": "자동화",
     "nav.trash": "휴지통",
     "nav.settings": "설정",
-    "app.title": "Bottreas 브라우저",
+    "app.title": "BottreasBrowser",
   },
   ru: {
     "nav.environments": "Профили",
@@ -71,7 +71,7 @@ const MESSAGES: Record<LocaleCode, Record<string, string>> = {
     "nav.automation": "Автоматизация",
     "nav.trash": "Корзина",
     "nav.settings": "Настройки",
-    "app.title": "Bottreas Browser",
+    "app.title": "BottreasBrowser",
   },
   vi: {
     "nav.environments": "Môi trường",
@@ -81,7 +81,7 @@ const MESSAGES: Record<LocaleCode, Record<string, string>> = {
     "nav.automation": "Tự động hóa",
     "nav.trash": "Thùng rác",
     "nav.settings": "Cài đặt",
-    "app.title": "Bottreas Browser",
+    "app.title": "BottreasBrowser",
   },
 };
 

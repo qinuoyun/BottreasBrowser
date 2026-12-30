@@ -36,7 +36,7 @@ export function Sidebar({ items, current }: { items: readonly NavItem[]; current
       <div className="sidebar__head" data-tauri-drag-region>
         <span className="logo">
           <img src="/logo.png" alt="" />
-          <span className="sidebar__label">Bottreas 浏览器</span>
+          <span className="sidebar__label">BottreasBrowser</span>
         </span>
       </div>
       <nav aria-label="主导航">

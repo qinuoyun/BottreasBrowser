@@ -267,7 +267,7 @@ export function createMemoryBackend({
     base_url: "https://api.openai.com/v1",
     model: "gpt-4o-mini",
     system_prompt:
-      "你是 Bottreas 浏览器内置的 AI 助手，请使用简洁准确的中文回答用户关于当前网页的问题或协助完成网页操作。",
+      "你是 BottreasBrowser 内置的 AI 助手，请使用简洁准确的中文回答用户关于当前网页的问题或协助完成网页操作。",
     has_api_key: false,
   };
   let token = newToken();
