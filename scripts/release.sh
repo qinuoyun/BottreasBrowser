@@ -46,7 +46,7 @@ HOME_DOTENV="${HOME_DOTENV:-/www/wwwroot/Home/.env}"
 RELEASE_SSH_HOST="${RELEASE_SSH_HOST:-root@47.99.112.38}"
 WIN_HOST="${WIN_HOST:-192.168.8.59}"
 WIN_USER="${WIN_USER:-sean}"
-LINUX_HOST="${LINUX_HOST:-root@192.168.8.43}"
+LINUX_HOST="${LINUX_HOST:-user@192.168.8.43}"
 LINUX_USER="${LINUX_USER:-user}"
 LINUX_DIR="${LINUX_DIR:-/home/user/bottreas-browser-build}"
 BOTTREAS_OS_DIR="${BOTTREAS_OS_DIR:-$HOME/code/BottreasOS}"
@@ -56,7 +56,7 @@ log(){ echo -e "\033[1;36m[release]\033[0m $*"; }
 warn(){ echo -e "\033[1;33m[warn]\033[0m $*"; }
 die(){ echo -e "\033[1;31m[err]\033[0m $*" >&2; exit 1; }
 
-VER=""; NOTES=""; DRY=0; KERNELS_DIR=""; STAGE_ONLY=0; NO_LINUX=0; ADD_LINUX=0; KERNELS_ONLY=0; NO_WIN=0; SKIP_MAC=0; ALLOW_DIRTY=0
+VER=""; NOTES=""; DRY=0; KERNELS_DIR=""; STAGE_ONLY=0; NO_LINUX=0; ADD_LINUX=0; KERNELS_ONLY=0; NO_WIN=0; SKIP_MAC=0; SKIP_KERNELS=0; ALLOW_DIRTY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY=1 ;;
@@ -68,6 +68,7 @@ while [ $# -gt 0 ]; do
     --no-linux) NO_LINUX=1 ;;
     --no-win) NO_WIN=1 ;;
     --skip-mac) SKIP_MAC=1 ;;
+    --skip-kernels) SKIP_KERNELS=1 ;;
     --add-linux) ADD_LINUX=1 ;;
     --kernels-only) KERNELS_ONLY=1 ;;
     --allow-dirty) ALLOW_DIRTY=1 ;;
@@ -249,9 +250,14 @@ CARGO
 
   local kname="$(basename "$lpkg")"
   $lssh "$LINUX_HOST" "cd '$LINUX_DIR' && rm -rf out .tmp && mkdir -p out .tmp \
-    && chown -R $LINUX_USER: '$LINUX_DIR' \
-    && runuser -u $LINUX_USER -- env PATH=/home/$LINUX_USER/.cargo/bin:/usr/bin:/bin TMPDIR='$LINUX_DIR/.tmp' \
-       bash ws/scripts/package-linux-app.sh ws out build-app-deb.sh '$LINUX_DIR/$kname' > build.log 2>&1 \
+    && if [ \"\$(id -u)\" = 0 ]; then \
+         chown -R $LINUX_USER: '$LINUX_DIR' \
+         && runuser -u $LINUX_USER -- env PATH=/home/$LINUX_USER/.cargo/bin:/usr/bin:/bin TMPDIR='$LINUX_DIR/.tmp' \
+            bash ws/scripts/package-linux-app.sh ws out build-app-deb.sh '$LINUX_DIR/$kname' > build.log 2>&1; \
+       else \
+         env PATH=\"\$HOME/.cargo/bin:/home/$LINUX_USER/.cargo/bin:/usr/bin:/bin\" TMPDIR='$LINUX_DIR/.tmp' \
+            bash ws/scripts/package-linux-app.sh ws out build-app-deb.sh '$LINUX_DIR/$kname' > build.log 2>&1; \
+       fi \
     || { grep -v '^ *Compiling' build.log | tail -40; exit 1; }" \
     || die "Linux 构建失败（详见 $LINUX_HOST:$LINUX_DIR/build.log）"
 
@@ -288,7 +294,11 @@ if [ "$ADD_LINUX" = 1 ]; then
 fi
 
 # ---------------- 1. 发布三平台签名内核清单 ----------------
-publish_kernels
+if [ "$SKIP_KERNELS" != 1 ]; then
+  publish_kernels
+else
+  log "--skip-kernels: 跳过重复上传三平台内核与 manifest.json"
+fi
 
 # ---------------- 2. 构建 macOS arm64（内置 macOS Build 5 内核） ----------------
 if [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
