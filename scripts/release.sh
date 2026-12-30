@@ -24,7 +24,7 @@
 # =============================================================================
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="$(cd -P "$(dirname "$0")/.." && pwd -P)"
 DESKTOP="$ROOT/apps/desktop"
 TAURI="$DESKTOP/src-tauri"
 CONF="$TAURI/tauri.conf.json"
@@ -118,7 +118,7 @@ oss_put(){
   local f="$1" dst="$2" chk="$3" code
   aliyun --profile "$OSS_PROFILE" oss cp "$f" "oss://$OSS_BUCKET/$dst" -f --region "$OSS_REGION" >/dev/null \
     || { warn "上传失败: $(basename "$f")"; return 1; }
-  code="$(curl -s -o /dev/null -w '%{http_code}' -I "$chk")"
+  code="$(curl -s --retry 3 --retry-delay 2 --max-time 20 -o /dev/null -w '%{http_code}' -I "$chk")"
   echo "    $(basename "$f") -> HTTP $code"
   [ "$code" = 200 ]
 }
@@ -313,7 +313,7 @@ rm -rf "$ROOT/target/aarch64-apple-darwin/release/bundle"
 cat > /tmp/bb-mac-bundle.json <<'JSON'
 {"bundle":{"resources":{"resources/kernel/":"kernel/"}}}
 JSON
-( cd "$DESKTOP" && npm run build && npx tauri build --target aarch64-apple-darwin --bundles app,dmg --config /tmp/bb-mac-bundle.json ) \
+( cd "$DESKTOP" && npm run build && CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL=0 CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_DEBUG=true npx tauri build --target aarch64-apple-darwin --bundles app,dmg --config /tmp/bb-mac-bundle.json ) \
   || die "macOS arm64 构建失败"
 rm -rf "$TAURI/resources/kernel" /tmp/bb-mac-bundle.json
 
