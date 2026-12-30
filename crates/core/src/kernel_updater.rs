@@ -509,6 +509,50 @@ pub async fn download_and_install(
     })
 }
 
+/// 首次启动时将随安装包内置的内核压缩包原子解压到 `kernels_dir/<version>-<build>/` 并激活。
+/// 用于避免 Windows 32 位 NSIS 打包超过 512MB 松散文件时触发 mmap 上限，同时自动纳入内核版本管理。
+pub fn install_bundled_zip(
+    kernels_dir: &Path,
+    bundle_zip: &Path,
+    version: &str,
+    build: u32,
+    executable_rel: &str,
+) -> Result<PathBuf> {
+    std::fs::create_dir_all(kernels_dir)?;
+    let id = format!("{version}-{build}");
+    let final_dir = kernels_dir.join(&id);
+    let final_exe = final_dir.join(executable_rel);
+    if final_exe.is_file() {
+        if !kernels_dir.join("active.txt").is_file() {
+            let _ = std::fs::write(kernels_dir.join("active.txt"), &id);
+        }
+        return Ok(final_exe);
+    }
+
+    let stage_dir = kernels_dir.join(format!(".stage-bundled-{id}"));
+    if stage_dir.exists() {
+        let _ = std::fs::remove_dir_all(&stage_dir);
+    }
+    std::fs::create_dir_all(&stage_dir)?;
+    if let Err(err) = extract_platform_kernel(bundle_zip, &stage_dir, executable_rel) {
+        let _ = std::fs::remove_dir_all(&stage_dir);
+        return Err(err);
+    }
+
+    let exe_in_stage = stage_dir.join(executable_rel);
+    if !exe_in_stage.is_file() {
+        let _ = std::fs::remove_dir_all(&stage_dir);
+        return Err(Error::Invalid(format!("内置内核解压后缺少主程序 {executable_rel}")));
+    }
+    std::fs::write(stage_dir.join(".executable"), executable_rel)?;
+    if final_dir.exists() {
+        let _ = std::fs::remove_dir_all(&final_dir);
+    }
+    std::fs::rename(&stage_dir, &final_dir)?;
+    activate_or_defer(kernels_dir, &id, false)?;
+    Ok(final_exe)
+}
+
 /// 一键回退到已保留的历史内核版本。
 pub fn rollback_kernel(
     kernels_dir: &Path,

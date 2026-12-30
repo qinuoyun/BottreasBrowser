@@ -26,6 +26,12 @@ pub fn find(data_dir: &Path, resource_dir: Option<&Path>) -> Option<Kernel> {
         return Some(kernel);
     }
 
+    if let Some(exe) = extract_bundled_zip(&data_dir.join("kernels"), resource_dir)
+        && let Ok(kernel) = Kernel::detect(&exe, extra.clone())
+    {
+        return Some(kernel);
+    }
+
     #[cfg(debug_assertions)]
     {
         let path = std::env::var_os("BOTTREAS_KERNEL").map(Into::into).or_else(playwright)?;
@@ -62,6 +68,53 @@ fn bundled_executable(resource_dir: Option<&Path>) -> Option<PathBuf> {
     }
 
     roots.into_iter().map(|root| root.join(rel)).find(|path| path.is_file())
+}
+
+fn extract_bundled_zip(kernels_dir: &Path, resource_dir: Option<&Path>) -> Option<PathBuf> {
+    let rel = if cfg!(target_os = "macos") {
+        "Bottreas.app/Contents/MacOS/Bottreas"
+    } else if cfg!(target_os = "windows") {
+        "bottreas-kernel/chrome.exe"
+    } else {
+        "bottreas-kernel/chrome"
+    };
+
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Some(res) = resource_dir {
+        roots.push(res.join("kernel"));
+        roots.push(res.to_path_buf());
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        roots.push(dir.join("kernel"));
+        roots.push(dir.join("resources").join("kernel"));
+        roots.push(dir.join("../Resources/kernel"));
+        roots.push(dir.join("../lib/kernel"));
+    }
+
+    let zip = roots
+        .into_iter()
+        .map(|root| root.join("bottreas-kernel-bundle.zip"))
+        .find(|path| path.is_file())?;
+    let meta = zip
+        .with_file_name("bottreas-kernel-bundle.meta")
+        .exists()
+        .then(|| std::fs::read_to_string(zip.with_file_name("bottreas-kernel-bundle.meta")).ok())
+        .flatten();
+    let (version, build) = meta
+        .as_deref()
+        .and_then(|s| s.trim().rsplit_once('-'))
+        .and_then(|(v, b)| b.parse::<u32>().ok().map(|b| (v.to_string(), b)))
+        .unwrap_or_else(|| ("160.0.8195.45".to_string(), 5));
+
+    match kernel_updater::install_bundled_zip(kernels_dir, &zip, &version, build, rel) {
+        Ok(exe) => Some(exe),
+        Err(error) => {
+            log::warn!("解压内置内核包失败：{error}");
+            None
+        }
+    }
 }
 
 #[cfg(debug_assertions)]

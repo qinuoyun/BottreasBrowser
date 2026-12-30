@@ -56,7 +56,7 @@ log(){ echo -e "\033[1;36m[release]\033[0m $*"; }
 warn(){ echo -e "\033[1;33m[warn]\033[0m $*"; }
 die(){ echo -e "\033[1;31m[err]\033[0m $*" >&2; exit 1; }
 
-VER=""; NOTES=""; DRY=0; KERNELS_DIR=""; STAGE_ONLY=0; NO_LINUX=0; ADD_LINUX=0; KERNELS_ONLY=0; NO_WIN=0; ALLOW_DIRTY=0
+VER=""; NOTES=""; DRY=0; KERNELS_DIR=""; STAGE_ONLY=0; NO_LINUX=0; ADD_LINUX=0; KERNELS_ONLY=0; NO_WIN=0; SKIP_MAC=0; ALLOW_DIRTY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY=1 ;;
@@ -67,6 +67,7 @@ while [ $# -gt 0 ]; do
     --stage-only) STAGE_ONLY=1 ;;
     --no-linux) NO_LINUX=1 ;;
     --no-win) NO_WIN=1 ;;
+    --skip-mac) SKIP_MAC=1 ;;
     --add-linux) ADD_LINUX=1 ;;
     --kernels-only) KERNELS_ONLY=1 ;;
     --allow-dirty) ALLOW_DIRTY=1 ;;
@@ -297,6 +298,7 @@ export APPLE_SIGNING_IDENTITY
 export TAURI_SIGNING_PRIVATE_KEY="$SIGN_KEY"
 export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}"
 
+if [ "$SKIP_MAC" != 1 ]; then
 jq -n --arg v "$VER" --arg n "$NOTES" --arg d "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   '{version:$v,notes:$n,pub_date:$d,platforms:{}}' > "$DIST/latest.json"
 
@@ -306,10 +308,13 @@ MPKG="$(ls "$KERNELS_DIR"/bottreas-kernel-${KERNEL_VERSION}-${KERNEL_BUILD}-maco
 log "解包并内置 macOS arm64 内核: $(basename "$MPKG")"
 rm -rf "$TAURI/resources/kernel" && mkdir -p "$TAURI/resources/kernel"
 ditto -x -k "$MPKG" "$TAURI/resources/kernel"
+chmod -R u+w "$TAURI/resources/kernel"
+xattr -cr "$TAURI/resources/kernel" 2>/dev/null || true
 [ -f "$TAURI/resources/kernel/Bottreas.app/Contents/MacOS/Bottreas" ] || die "macOS 内核解包结构异常"
 
 log "构建 macOS arm64 (.app / .dmg / .app.tar.gz)"
-rm -rf "$ROOT/target/aarch64-apple-darwin/release/bundle"
+chmod -R u+w "$ROOT/target/aarch64-apple-darwin/release/kernel" "$ROOT/target/aarch64-apple-darwin/release/bundle" 2>/dev/null || true
+rm -rf "$ROOT/target/aarch64-apple-darwin/release/kernel" "$ROOT/target/aarch64-apple-darwin/release/bundle"
 cat > /tmp/bb-mac-bundle.json <<'JSON'
 {"bundle":{"resources":{"resources/kernel/":"kernel/"}}}
 JSON
@@ -328,6 +333,10 @@ cp "$DMG" "$DIST/${APP_NAME}_${VER}_aarch64.dmg"
 jq --arg s "$(cat "$SIG")" --arg u "$VU/${APP_NAME}.app.tar.gz" \
   '.platforms["darwin-aarch64"]={signature:$s,url:$u}' "$DIST/latest.json" > "$DIST/lm" && mv "$DIST/lm" "$DIST/latest.json"
 log "✓ macOS arm64 产物就绪: $(ls -lh "$DIST/${APP_NAME}_${VER}_aarch64.dmg" | awk '{print $5, $9}')"
+else
+  log "--skip-mac: 复用已有 $DIST/latest.json 与 macOS 产物"
+  [ -f "$DIST/latest.json" ] || die "--skip-mac 需要先有 $DIST/latest.json"
+fi
 
 # ---------------- 3. 远程构建 Windows x64（内置 Windows Build 5 内核） ----------------
 WEXE="${APP_NAME}_${VER}_x64-setup.exe"
@@ -341,6 +350,7 @@ if [ "$NO_WIN" != 1 ]; then
   WSCP(){ scp $SSHP "$@"; }
 
   log "远程构建 Windows x64 ($WIN_USER@$WIN_HOST)"
+  ( cd "$DESKTOP" && TAURI_ENV_PLATFORM=windows npm run build >/tmp/bb-win-vite.log 2>&1 ) || { tail -30 /tmp/bb-win-vite.log; die "Windows 前端构建失败"; }
   COPYFILE_DISABLE=1 tar czf /tmp/bb-win-src.tgz -C "$ROOT" \
     --exclude=target --exclude=node_modules --exclude=dist-release --exclude=.git \
     --exclude=apps/desktop/src-tauri/resources/kernel .
@@ -350,25 +360,29 @@ if [ "$NO_WIN" != 1 ]; then
 setlocal enableextensions
 set VER=%1
 set KZIP=%2
-set NSIS=target\x86_64-pc-windows-msvc\release\bundle\nsis
+set KMETA=%3
+set CARGO_TARGET_DIR=%USERPROFILE%\bb-target
+set NSIS=%CARGO_TARGET_DIR%\x86_64-pc-windows-msvc\release\bundle\nsis
 set WEXE=BottreasBrowser_%VER%_x64-setup.exe
 cd /d %USERPROFILE%
+if not exist bb-target if exist bb-build\target move bb-build\target bb-target >nul
 if exist bb-build rmdir /s /q bb-build
 mkdir bb-build
 tar -xzf bb-win-src.tgz -C bb-build || (echo EXTRACT-FAIL & exit /b 11)
 mkdir bb-build\apps\desktop\src-tauri\resources\kernel
-"C:\Program Files\Python310\python.exe" -c "import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "%USERPROFILE%\%KZIP%" "%USERPROFILE%\bb-build\apps\desktop\src-tauri\resources\kernel" || (echo KERNEL-EXTRACT-FAIL & exit /b 12)
+copy /y "%USERPROFILE%\%KZIP%" "bb-build\apps\desktop\src-tauri\resources\kernel\bottreas-kernel-bundle.zip" >nul || (echo KERNEL-COPY-FAIL & exit /b 12)
+echo %KMETA%> "bb-build\apps\desktop\src-tauri\resources\kernel\bottreas-kernel-bundle.meta"
 cd /d %USERPROFILE%\bb-build\apps\desktop
-call npm.cmd ci --registry=https://registry.npmmirror.com
+if not exist dist\index.html (echo DIST-MISSING & exit /b 13)
+if exist package-lock.json del /f /q package-lock.json
+call npm.cmd install --no-save --no-package-lock @tauri-apps/cli@2.13.1 --registry=https://registry.npmmirror.com
 if errorlevel 1 (
-  call npm.cmd ci --registry=https://registry.npmjs.org || (echo INSTALL-FAIL & exit /b 13)
+  call npm.cmd install --no-save --no-package-lock @tauri-apps/cli@2.13.1 --registry=https://registry.npmjs.org || (echo TAURI-CLI-INSTALL-FAIL & exit /b 14)
 )
-set "PATH=%CD%\node_modules\.bin;%PATH%"
-call node_modules\.bin\vite.CMD build || (echo VITE-FAIL & exit /b 15)
-echo {"build":{"beforeBuildCommand":""},"bundle":{"createUpdaterArtifacts":false,"resources":{"resources/kernel/":"kernel/"}}} > win-bundle.json
+echo {"build":{"beforeBuildCommand":""},"bundle":{"createUpdaterArtifacts":false,"resources":{"resources/kernel/":"kernel/"},"windows":{"nsis":{"compression":"none"}}}} > win-bundle.json
 call node_modules\.bin\tauri.CMD build --config win-bundle.json --target x86_64-pc-windows-msvc --bundles nsis
-if not exist "%USERPROFILE%\bb-build\%NSIS%\*-setup.exe" (echo NO-SETUP-EXE & exit /b 16)
-for %%F in ("%USERPROFILE%\bb-build\%NSIS%\*-setup.exe") do copy /y "%%F" "%USERPROFILE%\%WEXE%"
+if not exist "%NSIS%\*-setup.exe" (echo NO-SETUP-EXE & exit /b 16)
+for %%F in ("%NSIS%\*-setup.exe") do copy /y "%%F" "%USERPROFILE%\%WEXE%"
 if not exist "%USERPROFILE%\%WEXE%" (echo COPY-FAIL & exit /b 18)
 echo WINBUILD-OK
 exit /b 0
@@ -377,8 +391,8 @@ WCMD
   WKNAME="$(basename "$WPKG")"
   WSCP /tmp/bb-win-src.tgz "$WIN_USER@$WIN_HOST:bb-win-src.tgz" || die "上传源码到 Windows 失败"
   WSCP /tmp/bb-winbuild.cmd "$WIN_USER@$WIN_HOST:bb-winbuild.cmd" || die "上传构建脚本到 Windows 失败"
-  WSCP "$WPKG" "$WIN_USER@$WIN_HOST:$WKNAME" || die "上传 Windows 内核包失败"
-  WSSH "bb-winbuild.cmd $VER $WKNAME" || die "Windows 构建失败"
+  WSSH "if not exist %USERPROFILE%\\$WKNAME exit /b 1" 2>/dev/null || WSCP "$WPKG" "$WIN_USER@$WIN_HOST:$WKNAME" || die "上传 Windows 内核包失败"
+  WSSH "bb-winbuild.cmd $VER $WKNAME ${KERNEL_VERSION}-${KERNEL_BUILD}" || die "Windows 构建失败"
   WSCP "$WIN_USER@$WIN_HOST:$WEXE" "$DIST/$WEXE" || die "取回 Windows 安装包失败"
   rm -f /tmp/bb-win-src.tgz /tmp/bb-winbuild.cmd
 

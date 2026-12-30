@@ -120,7 +120,6 @@ mod platform {
 mod platform {
     use std::ffi::OsString;
     use std::os::windows::io::{AsRawHandle, OwnedHandle};
-    use std::os::windows::process::CommandExt;
     use std::path::Path;
     use std::process::{Command as StdCommand, Stdio};
 
