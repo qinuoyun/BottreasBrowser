@@ -29,6 +29,12 @@ const SETTING_PUBLIC_KEYS: &str = "kernel_public_keys";
 const SETTING_MIN_SEQUENCE: &str = "kernel_min_sequence";
 const SETTING_RATE_LIMIT_KBPS: &str = "kernel_download_limit_kbps";
 pub const BLOCK_SIZE: usize = 64 * 1024;
+/// 官方 OSS 签名内核清单默认地址（用户可在设置里覆盖）。
+pub const DEFAULT_MANIFEST_URL: &str =
+    "https://bottreas-update.oss-cn-hangzhou.aliyuncs.com/browser/kernel/manifest.json";
+/// 官方内核清单 Ed25519 验签公钥（32 字节原始公钥十六进制）。
+pub const DEFAULT_PUBLIC_KEY_HEX: &str =
+    "f75fc5b1d70786cbdb19609628c0ef00c7fa233204bee1a525fa352a57de20ec";
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -237,6 +243,18 @@ pub fn save_config(store: &Store, input: &KernelUpdaterConfigInput) -> Result<()
     }
     if let Some(limit) = input.rate_limit_kbps {
         store.set_setting(SETTING_RATE_LIMIT_KBPS, &limit.to_string())?;
+    }
+    Ok(())
+}
+
+/// 首次启动时补全官方默认内核清单地址与 Ed25519 公钥（不覆盖用户已有自定义配置）。
+pub fn ensure_default_config(store: &Store) -> Result<()> {
+    if store.setting(SETTING_MANIFEST_URL)?.is_none() {
+        store.set_setting(SETTING_MANIFEST_URL, DEFAULT_MANIFEST_URL)?;
+    }
+    if store.setting(SETTING_PUBLIC_KEYS)?.is_none() {
+        let keys = serde_json::to_string(&[DEFAULT_PUBLIC_KEY_HEX]).unwrap();
+        store.set_setting(SETTING_PUBLIC_KEYS, &keys)?;
     }
     Ok(())
 }

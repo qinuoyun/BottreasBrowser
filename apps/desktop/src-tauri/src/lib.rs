@@ -33,6 +33,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(commands::handler())
         .setup(|app| {
             if let Err(error) = start(app) {
@@ -57,9 +58,13 @@ fn start<R: Runtime>(app: &App<R>) -> Result<(), Box<dyn std::error::Error>> {
     app.handle().plugin(log_plugin(&log_dir))?;
 
     let secrets: Arc<dyn SecretStore> = Arc::new(KeyringStore::new(ID));
-    let kernel = kernel::find(&data_dir);
+    let resource_dir = app.path().resource_dir().ok();
+    let kernel = kernel::find(&data_dir, resource_dir.as_deref());
     let config = Config { data_dir, kernel, secrets: secrets.clone() };
     let manager = Manager::open(config)?;
+    if let Err(error) = manager.ensure_default_kernel_updater_config() {
+        log::warn!("初始化默认内核更新源失败：{error}");
+    }
     log::info!("已启动，内核：{}", manager.kernel().map_or("缺失", |k| &k.version));
 
     app.manage(Desktop { api: ApiControl::new(manager.clone(), secrets), manager, log_dir });

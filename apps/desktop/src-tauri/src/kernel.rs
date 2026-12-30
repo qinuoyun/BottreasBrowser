@@ -1,11 +1,12 @@
-//! 查找可用的内核：优先使用已签名安装的冷切换内核，开发模式回退到 BOTTREAS_KERNEL / Playwright。
+//! 查找可用的内核：优先使用已签名安装的冷切换内核，其次使用随安装包内置的内核，
+//! 开发模式最后回退到 BOTTREAS_KERNEL / Playwright。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use bottreas_core::kernel_updater;
 use bottreas_core::process::Kernel;
 
-pub fn find(data_dir: &Path) -> Option<Kernel> {
+pub fn find(data_dir: &Path, resource_dir: Option<&Path>) -> Option<Kernel> {
     let extra = if cfg!(all(debug_assertions, target_os = "macos")) {
         // 不碰系统钥匙串里其他 Chromium 的条目。开发版的登录数据因此没有真正加密。
         vec!["--use-mock-keychain".into()]
@@ -14,6 +15,12 @@ pub fn find(data_dir: &Path) -> Option<Kernel> {
     };
 
     if let Some(exe) = kernel_updater::active_executable(&data_dir.join("kernels"))
+        && let Ok(kernel) = Kernel::detect(&exe, extra.clone())
+    {
+        return Some(kernel);
+    }
+
+    if let Some(exe) = bundled_executable(resource_dir)
         && let Ok(kernel) = Kernel::detect(&exe, extra.clone())
     {
         return Some(kernel);
@@ -29,6 +36,32 @@ pub fn find(data_dir: &Path) -> Option<Kernel> {
         let _ = extra;
         None
     }
+}
+
+fn bundled_executable(resource_dir: Option<&Path>) -> Option<PathBuf> {
+    let rel = if cfg!(target_os = "macos") {
+        "Bottreas.app/Contents/MacOS/Bottreas"
+    } else if cfg!(target_os = "windows") {
+        "bottreas-kernel/chrome.exe"
+    } else {
+        "bottreas-kernel/chrome"
+    };
+
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Some(res) = resource_dir {
+        roots.push(res.join("kernel"));
+        roots.push(res.to_path_buf());
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        roots.push(dir.join("kernel"));
+        roots.push(dir.join("resources").join("kernel"));
+        roots.push(dir.join("../Resources/kernel"));
+        roots.push(dir.join("../lib/kernel"));
+    }
+
+    roots.into_iter().map(|root| root.join(rel)).find(|path| path.is_file())
 }
 
 #[cfg(debug_assertions)]

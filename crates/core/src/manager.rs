@@ -619,6 +619,10 @@ impl Manager {
         kernel_updater::save_config(&self.store, input)
     }
 
+    pub fn ensure_default_kernel_updater_config(&self) -> Result<()> {
+        kernel_updater::ensure_default_config(&self.store)
+    }
+
     pub async fn check_kernel_update(&self) -> Result<KernelUpdateStatus> {
         kernel_updater::check_update(&self.store, &self.kernels_dir()).await
     }
